@@ -356,12 +356,26 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let sub = |b: &[u8], from: usize, to: usize| -> Vec<u8> { b.get(from.min(b.len())..to.min(b.len()).max(from.min(b.len()))).unwrap_or_default().to_vec() };
     // the largest entry read: a zip bomb stops here instead of filling memory
     const MAX_ENTRY: u64 = 512 << 20;
+    // and the whole archive: entries can all point at one small stream, so a count of entries is no bound
+    let budget = std::cell::Cell::new(1u64 << 30);
+    let spend = |n: usize| -> Result<()> {
+        let left = budget.get().checked_sub(n as u64);
+        match left {
+            Some(l) => {
+                budget.set(l);
+                Ok(())
+            }
+            None => bail!("the zip archive expands to more than 1 GiB"),
+        }
+    };
     let inflate = |data: &[u8]| -> Result<Vec<u8>> {
         let mut v = Vec::new();
-        flate2::read::DeflateDecoder::new(data).take(MAX_ENTRY + 1).read_to_end(&mut v).context("inflating zip entry")?;
-        if v.len() as u64 > MAX_ENTRY {
-            bail!("a zip entry is larger than {} MiB", MAX_ENTRY >> 20);
+        let cap = budget.get().min(MAX_ENTRY);
+        flate2::read::DeflateDecoder::new(data).take(cap + 1).read_to_end(&mut v).context("inflating zip entry")?;
+        if v.len() as u64 > cap {
+            bail!("a zip entry is larger than the {} MiB allowed", cap >> 20);
         }
+        spend(v.len())?;
         Ok(v)
     };
     // prefer the central directory for sizes (data descriptors may hide them locally)
@@ -396,7 +410,10 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
             let start = off + 30 + nlen + elen;
             let data = sub(bytes, start, start.saturating_add(csize));
             let content = match method {
-                0 => data,
+                0 => {
+                    spend(data.len())?;
+                    data
+                }
                 8 => inflate(&data)?,
                 m => bail!("zip compression method {m} is not supported"),
             };
@@ -413,7 +430,10 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         let start = pos + 30 + nlen + elen;
         let data = sub(bytes, start, start.saturating_add(csize));
         let content = match method {
-            0 => data,
+            0 => {
+                spend(data.len())?;
+                data
+            }
             8 => inflate(&data)?,
             m => bail!("zip compression method {m} is not supported"),
         };

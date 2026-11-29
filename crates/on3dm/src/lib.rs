@@ -309,11 +309,15 @@ pub fn read(path: &Path) -> Result<Model, Error> {
                 }
                 4 => {
                     let mut faces = Vec::new();
+                    let mut dropped = false;
                     for f in 0..on3dm_brep_face_count(h, i) {
                         let (mut r, mut ou, mut ov, mut cu, mut cvv, mut kuc, mut kvc) = (0, 0, 0, 0, 0, 0, 0);
                         let (mut ku, mut kv, mut cv): (*const f64, *const f64, *const f64) = (std::ptr::null(), std::ptr::null(), std::ptr::null());
                         on3dm_brep_face_surface(h, i, f, &mut r, &mut ou, &mut ov, &mut cu, &mut cvv, &mut kuc, &mut kvc, &mut ku, &mut kv, &mut cv);
-                        let Some(surface) = read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv) else { continue };
+                        let Some(surface) = read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv) else {
+                            dropped = true;
+                            continue;
+                        };
                         let mut loops = Vec::new();
                         let mut outer_first: Vec<(bool, Vec<[f64; 2]>)> = Vec::new();
                         for l in 0..on3dm_brep_face_loop_count(h, i, f) {
@@ -332,7 +336,7 @@ pub fn read(path: &Path) -> Result<Model, Error> {
                         }
                         faces.push(Face { surface, loops });
                     }
-                    Geometry::Brep { faces, solid: on3dm_brep_is_solid(h, i) != 0 }
+                    Geometry::Brep { faces, solid: on3dm_brep_is_solid(h, i) != 0 && !dropped }
                 }
                 5 => {
                     let (mut vc, mut tc) = (0, 0);

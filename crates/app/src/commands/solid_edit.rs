@@ -248,6 +248,37 @@ impl Command for EdgeRoundCmd {
                 ctx.doc.begin_undo(self.label());
                 let mut done = 0;
                 let picks = self.picks.clone();
+                // an exact solid is rounded by the solid kernel: true fillets on any edge it can name
+                #[cfg(feature = "kernel-solidcore")]
+                let mut picks = picks;
+                #[cfg(feature = "kernel-solidcore")]
+                {
+                    let mut ids: Vec<ObjectId> = picks.iter().map(|(id, _)| *id).collect();
+                    ids.dedup();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    for id in ids {
+                        let Some(Geometry::Brep(b)) = ctx.doc.get(id).map(|o| o.geometry.clone()) else { continue };
+                        if !b.closed {
+                            continue;
+                        }
+                        let kind = if self.chamfer { tri_kernel::RoundKind::Chamfer } else { tri_kernel::RoundKind::Fillet };
+                        let points: Vec<DVec3> = picks.iter().filter(|(i, _)| *i == id).map(|(_, p)| *p).collect();
+                        let rounded = super::misc4::exact_operand(&b).and_then(|e| tri_kernel::Solid::from_exact(&e).ok_or_else(|| "not exact".to_string())).and_then(|s| s.round_edges(kind, &points, self.amount).map_err(|e| e.to_string())).and_then(|s| s.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE).map_err(|e| e.to_string()));
+                        match rounded {
+                            Ok(brep) => {
+                                ctx.doc.replace_geometry(id, Geometry::Brep(brep));
+                                done += 1;
+                                picks.retain(|(i, _)| *i != id);
+                            }
+                            Err(e) => {
+                                // a legacy rounding would not be an exact solid: no fallback for a solid
+                                picks.retain(|(i, _)| *i != id);
+                                ctx.log(format!("{}: {e}", self.label()));
+                            }
+                        }
+                    }
+                }
                 for (id, p) in picks {
                     let Some(faces) = faces_of(ctx.doc, id) else { continue };
                     match round_edge(&faces, p, self.amount, self.chamfer) {

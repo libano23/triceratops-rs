@@ -439,7 +439,7 @@ fn options(app: &mut App, ctx: &egui::Context) {
                     ui.label(RichText::new("Colors").strong());
                     egui::Grid::new("colors").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         let c = &mut app.colors;
-                        let rows: [(&str, &mut [u8; 3]); 15] = [
+                        let rows: [(&str, &mut [u8; 3]); 16] = [
                             ("Background", &mut c.background),
                             ("Major grid line", &mut c.major_grid),
                             ("Minor grid line", &mut c.minor_grid),
@@ -450,6 +450,7 @@ fn options(app: &mut App, ctx: &egui::Context) {
                             ("World axes icon Y", &mut c.world_y),
                             ("World axes icon Z", &mut c.world_z),
                             ("Selected objects", &mut c.selected),
+                            ("Selected solids that are not exact", &mut c.selected_inexact),
                             ("Locked objects", &mut c.locked),
                             ("Feedback", &mut c.feedback),
                             ("Tracking lines", &mut c.tracking),

@@ -1989,7 +1989,23 @@ mod exact_solids {
     }
 
     #[test]
-    fn a_stale_exact_body_is_not_used() {
+    fn fillet_and_chamfer_of_an_exact_box_stay_exact() {
+        for (name, removed) in [("FilletEdge", (1.0 - std::f64::consts::FRAC_PI_4) * 10.0), ("ChamferEdge", 0.5 * 10.0)] {
+            let mut h = Harness::new();
+            let a = add(&mut h, &Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap());
+            h.start(name);
+            h.ctx(|r, c| r.feed(Input::Pick(a, DVec3::new(5.0, 0.0, 0.0)), c));
+            h.number(1.0);
+            h.enter();
+            let b = only_brep(&h);
+            assert!(b.exact.is_some(), "{name}: the result is an exact solid; log {:?}", h.log);
+            let v = tri_kernel::Solid::from_exact(&b).unwrap().volume().unwrap();
+            assert!((v - (1000.0 - removed)).abs() < 1e-3, "{name}: volume {v} vs {}", 1000.0 - removed);
+        }
+    }
+
+    #[test]
+    fn a_stale_exact_body_is_not_trusted_but_rebuilt() {
         let mut h = Harness::new();
         let mut brep = Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap().to_brep(0.05).unwrap();
         brep.faces[0].surface.control_points[0].x += 0.01; // a legacy edit, in place
@@ -1997,7 +2013,7 @@ mod exact_solids {
         let b = add(&mut h, &Solid::cuboid(DVec3::new(5.0, 5.0, 5.0), DVec3::splat(15.0)).unwrap());
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
-        assert!(only_brep(&h).exact.is_none(), "the edited operand must not reach the kernel");
+        assert!(only_brep(&h).exact.is_some(), "the edited operand is rebuilt from its faces, not trusted: {:?}", h.log);
     }
 
     #[test]

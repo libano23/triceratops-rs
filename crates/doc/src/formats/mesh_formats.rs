@@ -228,12 +228,19 @@ pub fn import_ply(doc: &mut Document, path: &Path) -> Result<usize> {
             }
         };
         for _ in 0..nv {
+            // a count the data cannot back (a hostile header) ends the loop where the data ends
+            if pos >= bytes.len() {
+                break;
+            }
             let vals: Vec<f64> = vprops.iter().map(|(t, _)| read(&mut pos, t)).collect();
             vertices.push(DVec3::new(ix.and_then(|i| vals.get(i).copied()).unwrap_or(0.0), iy.and_then(|i| vals.get(i).copied()).unwrap_or(0.0), iz.and_then(|i| vals.get(i).copied()).unwrap_or(0.0)));
         }
         for _ in 0..nf {
+            if pos >= bytes.len() {
+                break;
+            }
             for (ct, it, name) in &fprops {
-                let n = read(&mut pos, ct) as usize;
+                let n = (read(&mut pos, ct) as usize).min(bytes.len().saturating_sub(pos));
                 let idx: Vec<usize> = (0..n).map(|_| read(&mut pos, it) as usize).collect();
                 if name.starts_with("vertex_ind") {
                     faces.push(idx);
@@ -276,14 +283,16 @@ pub fn import_off(doc: &mut Document, path: &Path) -> Result<usize> {
     let (nv, nf) = (counts.first().copied().unwrap_or(0) as usize, counts.get(1).copied().unwrap_or(0) as usize);
     let mut vertices = Vec::with_capacity(nv.min(1 << 20));
     for _ in 0..nv {
-        let f = parse_floats(lines.next().unwrap_or(""));
+        let Some(line) = lines.next() else { break };
+        let f = parse_floats(line);
         if f.len() >= 3 {
             vertices.push(DVec3::new(f[0], f[1], f[2]));
         }
     }
     let mut faces = Vec::with_capacity(nf.min(1 << 20));
     for _ in 0..nf {
-        let v = parse_ints(lines.next().unwrap_or(""));
+        let Some(line) = lines.next() else { break };
+        let v = parse_ints(line);
         if let Some(&n) = v.first() {
             faces.push(v.iter().skip(1).take(n as usize).map(|i| *i as usize).collect());
         }
@@ -1059,7 +1068,7 @@ pub fn import_x(doc: &mut Document, path: &Path) -> Result<usize> {
             let Some(&n) = nums.get(p) else { break };
             let n = n as usize;
             p += 1;
-            if p + n > nums.len() {
+            if p.checked_add(n).is_none_or(|end| end > nums.len()) {
                 break;
             }
             faces.push(nums[p..p + n].iter().map(|i| *i as usize).collect());

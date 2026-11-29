@@ -20,6 +20,8 @@ pub struct AppearanceColors {
     pub world_y: Rgb,
     pub world_z: Rgb,
     pub selected: Rgb,
+    /// Selection colour of a closed solid that has no exact body (made before the solid kernel, or read from a file and not rebuildable).
+    pub selected_inexact: Rgb,
     pub locked: Rgb,
     pub new_layer: Rgb,
     /// Replaces pure black (the default layer colour) when drawing objects; black on the default layer is
@@ -48,6 +50,7 @@ impl Default for AppearanceColors {
             world_y: [0, 255, 0],
             world_z: [0, 0, 255],
             selected: [255, 255, 0],
+            selected_inexact: [255, 0, 255],
             locked: [100, 100, 100],
             new_layer: [0, 0, 0],
             black_lines: [0, 0, 0],
@@ -288,6 +291,7 @@ impl Theme {
                 world_y: [139, 220, 0],
                 world_z: [40, 144, 255],
                 selected: [255, 160, 40],
+                selected_inexact: [255, 70, 200],
                 locked: [120, 120, 120],
                 new_layer: [230, 230, 230],
                 black_lines: [190, 165, 235],

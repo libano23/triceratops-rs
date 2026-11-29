@@ -26,10 +26,28 @@ enum Role {
 
 /// The legacy solid rebuilt on the kernel, with the exact body attached and faces generated from it.
 pub fn exactify(b: &Brep) -> Result<Brep, KernelError> {
+    // the kernel runs on the caller's thread, on files that may be damaged: a panic is a refusal
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exactify_inner(b))) {
+        Ok(r) => r,
+        Err(_) => Err(refused("the solid kernel failed on this polysurface")),
+    }
+}
+
+fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
     if !b.closed || b.faces.is_empty() {
         return Err(refused("not a closed polysurface"));
     }
     let diag = b.bounding_box().diagonal().max(1e-9);
+    let finish = |solid: Solid| -> Result<Brep, KernelError> {
+        let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
+        if same_shape(b, &exact, diag) {
+            Ok(exact)
+        } else {
+            Err(refused("the rebuilt solid is not the polysurface's shape"))
+        }
+    };
+    let mut last: Option<KernelError> = None;
+    // a stack of prisms along an axis: each candidate axis in turn
     let mut axes: Vec<DVec3> = vec![DVec3::Z, DVec3::X, DVec3::Y];
     for f in &b.faces {
         if let Some(n) = planar_normal(&f.surface, diag) {
@@ -43,23 +61,25 @@ pub fn exactify(b: &Brep) -> Result<Brep, KernelError> {
         }
         tried.push(a);
         if let Some(roles) = roles_for(b, a, diag) {
-            let solid = rebuild(b, a, &roles, diag)?;
-            let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
-            if !same_shape(b, &exact, diag) {
-                return Err(refused("the rebuilt solid is not the polysurface's shape"));
+            match rebuild(b, a, &roles, diag).and_then(finish) {
+                Ok(exact) => return Ok(exact),
+                Err(e) => last = Some(e),
             }
-            return Ok(exact);
         }
     }
     if let Some(solid) = polyhedron(b, diag) {
-        let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
-        return if same_shape(b, &exact, diag) { Ok(exact) } else { Err(refused("the rebuilt polyhedron is not the polysurface's shape")) };
+        match finish(solid) {
+            Ok(exact) => return Ok(exact),
+            Err(e) => last = Some(e),
+        }
     }
     if let Some(solid) = revolution(b, diag) {
-        let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
-        return if same_shape(b, &exact, diag) { Ok(exact) } else { Err(refused("the rebuilt solid of revolution is not the polysurface's shape")) };
+        match finish(solid) {
+            Ok(exact) => return Ok(exact),
+            Err(e) => last = Some(e),
+        }
     }
-    Err(refused("the polysurface is not a stack of prisms along one axis, a polyhedron or a solid of revolution (a loft, a thread, a free-form face), which the solid kernel cannot rebuild yet"))
+    Err(last.unwrap_or_else(|| refused("the polysurface is not a stack of prisms along one axis, a polyhedron or a solid of revolution (a loft, a free-form face), which the solid kernel cannot rebuild yet")))
 }
 
 /// A solid of revolution: its walls are surfaces of revolution about one axis and its other faces
@@ -93,7 +113,7 @@ fn revolution(b: &Brep, diag: f64) -> Option<Solid> {
                 return None;
             }
             let pts: Vec<DVec3> = f.effective_loops().iter().flatten().map(|uv| s.point_at(uv.x, uv.y)).collect();
-            let h = polar(pts[0]).0;
+            let h = polar(*pts.first()?).0;
             if pts.iter().any(|p| (polar(*p).0 - h).abs() > tol * 10.0) {
                 return None;
             }

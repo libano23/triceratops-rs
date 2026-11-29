@@ -317,7 +317,23 @@ impl Reader {
         NurbsCurve::new(degree, cps, w, kv).ok()
     }
 
+    /// A curve entity; trimmed and composite curves refer to curves, so a file in which they refer
+    /// to each other is cut off at a fixed depth instead of recursing until the stack is gone.
     fn curve(&self, id: usize) -> Option<NurbsCurve> {
+        thread_local! {
+            static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let depth = DEPTH.with(|d| d.get());
+        if depth >= 24 {
+            return None;
+        }
+        DEPTH.with(|d| d.set(depth + 1));
+        let out = self.curve_at(id);
+        DEPTH.with(|d| d.set(depth));
+        out
+    }
+
+    fn curve_at(&self, id: usize) -> Option<NurbsCurve> {
         let e = self.get(id)?;
         if e.has("B_SPLINE_CURVE") || e.has("B_SPLINE_CURVE_WITH_KNOTS") {
             return self.bspline_curve(e);

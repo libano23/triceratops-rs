@@ -393,10 +393,10 @@ impl Reader {
                 let knots = p.get(7..7 + nk)?.to_vec();
                 let weights = p.get(7 + nk..7 + nk + k + 1)?.to_vec();
                 let base = 7 + nk + k + 1;
-                let cps: Vec<DVec3> = (0..=k).map(|i| DVec3::new(p[base + i * 3], p[base + i * 3 + 1], p[base + i * 3 + 2])).collect();
-                if base + (k + 1) * 3 > p.len() {
+                if base.checked_add((k + 1).checked_mul(3)?)? > p.len() {
                     return None;
                 }
+                let cps: Vec<DVec3> = (0..=k).map(|i| DVec3::new(p[base + i * 3], p[base + i * 3 + 1], p[base + i * 3 + 2])).collect();
                 NurbsCurve::new(m, cps, weights.iter().map(|w| if *w <= 0.0 { 1.0 } else { *w }).collect(), knots).ok()?
             }
             102 => {

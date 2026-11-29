@@ -4,6 +4,8 @@
 //! `KernelError` and plain `glam`/`tri_geom` values.
 
 #[cfg(feature = "solidcore")]
+mod blend;
+#[cfg(feature = "solidcore")]
 mod convert;
 #[cfg(feature = "solidcore")]
 mod exactify;
@@ -22,6 +24,8 @@ mod step;
 
 #[cfg(feature = "solidcore")]
 pub use solid::{BooleanOp, KernelError, Solid};
+#[cfg(feature = "solidcore")]
+pub use blend::RoundKind;
 #[cfg(feature = "solidcore")]
 pub use exactify::exactify;
 #[cfg(feature = "solidcore")]

@@ -361,6 +361,8 @@ impl Default for State {
 
 #[derive(Clone, Debug)]
 struct UndoRecord {
+    /// Rises with every step recorded, so a step can be told from the ones before it however many were dropped.
+    serial: u64,
     label: String,
     state: State,
     selection: BTreeSet<ObjectId>,
@@ -430,6 +432,11 @@ impl State {
         }
     }
 
+    /// Whether a block definition holds geometry that is inconsistent.
+    pub fn has_inconsistent_block(&self) -> bool {
+        self.blocks.iter().any(|b| b.objects.iter().any(|(g, _)| !g.is_consistent()))
+    }
+
     /// The first object whose geometry is inconsistent, if any.
     pub fn first_inconsistent(&self) -> Option<ObjectId> {
         self.objects.iter().find(|(_, o)| !o.geometry.is_consistent()).map(|(id, _)| *id)
@@ -452,6 +459,7 @@ pub struct Document {
     pub modified: bool,
     next_id: ObjectId,
     undo_stack: Vec<UndoRecord>,
+    undo_serial: u64,
     redo_stack: Vec<UndoRecord>,
     /// Bumped on every change so renderers can cache tessellations.
     pub revision: u64,
@@ -496,6 +504,7 @@ impl Document {
             modified: false,
             next_id: 1,
             undo_stack: Vec::new(),
+            undo_serial: 0,
             redo_stack: Vec::new(),
             revision: 0,
         }
@@ -650,24 +659,36 @@ impl Document {
     /// Nesting deeper than this is a block that contains itself (a damaged or hostile file).
     const MAX_BLOCK_DEPTH: usize = 16;
 
+    /// Most objects one instance may expand to: a block that holds several instances of itself
+    /// grows as a power of its depth.
+    const MAX_INSTANCE_OBJECTS: usize = 200_000;
+
     fn instance_geometry_at(&self, g: &Geometry, depth: usize) -> Vec<(Geometry, Attributes)> {
-        let Geometry::Instance { block, xf } = g else { return Vec::new() };
+        let mut budget = Self::MAX_INSTANCE_OBJECTS;
+        let mut out = Vec::new();
+        self.expand_instance(g, depth, &mut budget, &mut out);
+        out
+    }
+
+    fn expand_instance(&self, g: &Geometry, depth: usize, budget: &mut usize, out: &mut Vec<(Geometry, Attributes)>) {
+        let Geometry::Instance { block, xf } = g else { return };
         if depth >= Self::MAX_BLOCK_DEPTH {
-            return Vec::new();
+            return;
         }
-        let Some(def) = self.state.blocks.get(*block) else { return Vec::new() };
-        def.objects
-            .iter()
-            .flat_map(|(g, a)| {
-                let mut g2 = g.clone();
-                g2.transform(xf);
-                if matches!(g2, Geometry::Instance { .. }) {
-                    self.instance_geometry_at(&g2, depth + 1)
-                } else {
-                    vec![(g2, a.clone())]
-                }
-            })
-            .collect()
+        let Some(def) = self.state.blocks.get(*block) else { return };
+        for (g, a) in &def.objects {
+            if *budget == 0 {
+                return;
+            }
+            let mut g2 = g.clone();
+            g2.transform(xf);
+            if matches!(g2, Geometry::Instance { .. }) {
+                self.expand_instance(&g2, depth + 1, budget, out);
+            } else {
+                *budget -= 1;
+                out.push((g2, a.clone()));
+            }
+        }
     }
 
     pub fn find_block(&self, name: &str) -> Option<usize> {
@@ -837,7 +858,9 @@ impl Document {
 
     /// Record the current state before a mutating operation.
     pub fn begin_undo(&mut self, label: impl Into<String>) {
+        self.undo_serial += 1;
         self.undo_stack.push(UndoRecord {
+            serial: self.undo_serial,
             label: label.into(),
             state: self.state.clone(),
             selection: self.selection.clone(),
@@ -850,14 +873,25 @@ impl Document {
         self.redo_stack.clear();
     }
 
-    /// How many steps can be undone.
-    pub fn undo_len(&self) -> usize {
-        self.undo_stack.len()
+    /// A mark of the undo history now: steps recorded after it are those with a higher serial.
+    pub fn undo_mark(&self) -> u64 {
+        self.undo_serial
+    }
+
+    /// Undo the steps recorded after `mark`, and only those (however many older ones the stack has
+    /// dropped meanwhile). Returns how many were undone.
+    pub fn undo_to(&mut self, mark: u64) -> usize {
+        let mut n = 0;
+        while self.undo_stack.last().is_some_and(|r| r.serial > mark) {
+            self.undo();
+            n += 1;
+        }
+        n
     }
 
     pub fn undo(&mut self) -> Option<String> {
         let rec = self.undo_stack.pop()?;
-        let current = UndoRecord { label: rec.label.clone(), state: self.state.clone(), selection: self.selection.clone() };
+        let current = UndoRecord { serial: rec.serial, label: rec.label.clone(), state: self.state.clone(), selection: self.selection.clone() };
         self.redo_stack.push(current);
         self.state = rec.state;
         self.selection = rec.selection;
@@ -891,7 +925,7 @@ impl Document {
 
     pub fn redo(&mut self) -> Option<String> {
         let rec = self.redo_stack.pop()?;
-        let current = UndoRecord { label: rec.label.clone(), state: self.state.clone(), selection: self.selection.clone() };
+        let current = UndoRecord { serial: rec.serial, label: rec.label.clone(), state: self.state.clone(), selection: self.selection.clone() };
         self.undo_stack.push(current);
         self.state = rec.state;
         self.selection = rec.selection;

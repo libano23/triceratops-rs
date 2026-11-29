@@ -78,6 +78,9 @@ pub fn load(path: &Path) -> Result<(State, Settings)> {
     if let Some(id) = data.state.first_inconsistent() {
         bail!("damaged document: object {id} has inconsistent geometry");
     }
+    if data.state.has_inconsistent_block() {
+        bail!("damaged document: a block has inconsistent geometry");
+    }
     if data.version > FILE_VERSION {
         bail!("document version {} is newer than supported {}", data.version, FILE_VERSION);
     }

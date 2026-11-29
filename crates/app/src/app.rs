@@ -340,13 +340,18 @@ pub struct UpdateState {
 }
 
 /// Help › About.
-/// The file a save writes: `.3dm` or `.tri` as typed, `.3dm` for anything else (a model saved as
-/// `part.stl` would otherwise be a JSON file with an STL name).
+/// The file a save writes: `.3dm` or `.tri` as typed, `.3dm` added to anything else (a model saved
+/// as `part.stl` would otherwise be a JSON file with an STL name). It is added, not swapped in, so
+/// `housing.final` does not become `housing.3dm`, which may be another file.
 pub fn save_path(path: PathBuf) -> PathBuf {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     match ext.as_deref() {
         Some("3dm") | Some(io::NATIVE_EXTENSION) => path,
-        _ => path.with_extension("3dm"),
+        _ => {
+            let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            name.push(".3dm");
+            path.with_file_name(name)
+        }
     }
 }
 
@@ -354,7 +359,11 @@ pub fn save_path(path: PathBuf) -> PathBuf {
 /// files, which turns a modelling request (or a prompt injected through object names and notes)
 /// into code or file access on the user's computer.
 pub fn assistant_denied(name: &str) -> bool {
-    const NAMES: &[&str] = &["Run", "RunPythonScript", "EditPythonScript", "LoadScript", "RunScript", "ReadCommandFile", "IncrementalSave", "WindowLayout", "SetWorkingFolder", "ExportRuiFile"];
+    const NAMES: &[&str] = &[
+        "Run", "RunPythonScript", "EditPythonScript", "LoadScript", "RunScript", "ReadCommandFile", "IncrementalSave", "WindowLayout", "SetWorkingFolder", "ExportRuiFile", "Macros",
+        // they write an image to a path, or open a path or address with the system's program, or reload from disk
+        "ViewCaptureToFile", "ScreenCaptureToFile", "Print", "RenderBlowup", "BatchRenderNamedViews", "OpenURL", "RenderOpenRenderImage", "Revert",
+    ];
     name.starts_with("Save") || name.starts_with("Export") || NAMES.contains(&name)
 }
 
@@ -730,7 +739,9 @@ pub struct App {
     /// Commands are being run for an AI assistant: no modal dialogs, messages go to the log.
     pub assistant_mode: bool,
     /// The undo depth when the running command started (a command refused afterwards is undone back to it).
-    undo_mark: usize,
+    undo_mark: u64,
+    /// The command that is running or ran last, as typed (the refusal names it; Undo and Redo do not count).
+    command_name: String,
     /// Closed solids without an exact body when the running command started (a command is judged by what it adds to them).
     inexact_before: std::collections::HashSet<ObjectId>,
     /// The running command was started by an assistant.
@@ -865,6 +876,7 @@ impl App {
             message_box: None,
             assistant_mode: false,
             undo_mark: 0,
+            command_name: String::new(),
             inexact_before: Default::default(),
             assistant_owns_command: false,
             pending_lines: Vec::new(),
@@ -1672,8 +1684,9 @@ impl App {
         let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
         self.pick_order = self.doc.selected_ids();
         self.constraints = Constraints::default();
-        self.undo_mark = self.doc.undo_len();
-        self.inexact_before = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact.is_none())).map(|o| o.id).collect();
+        self.undo_mark = self.doc.undo_mark();
+        self.command_name = name.to_string();
+        self.inexact_before = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none())).map(|o| o.id).collect();
         let name = name.to_string();
         let typed = typed.to_string();
         let pre = self.pick_order.clone();
@@ -1764,6 +1777,11 @@ impl App {
             if r.parents().iter().any(|p| self.doc.get(*p).is_none()) {
                 continue;
             }
+            // a document can say any command in its history: never one that runs programs or touches files
+            if assistant_denied(&r.command) {
+                self.log.push(format!("History of {} skipped: that command is not replayed.", r.command));
+                continue;
+            }
             self.replaying = true;
             let attrs: Vec<tri_doc::Attributes> = r.outputs.iter().filter_map(|id| self.doc.get(*id).map(|o| o.attributes.clone())).collect();
             let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
@@ -1801,6 +1819,19 @@ impl App {
                     o.attributes = a.clone();
                 }
             }
+            // a replayed command is held to the same rule: its solids are rebuilt exact, or reported
+            #[cfg(feature = "kernel-solidcore")]
+            for id in &added {
+                let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
+                if b.closed && b.exact_valid().is_none() {
+                    match tri_kernel::exactify(&b) {
+                        Ok(exact) => {
+                            self.doc.replace_geometry(*id, Geometry::Brep(exact));
+                        }
+                        Err(e) => self.log.push(format!("The update of {} made a solid that is not exact ({e}).", rp.record.command)),
+                    }
+                }
+            }
             if let Some(rec) = self.doc.state.history.records.iter_mut().find(|x| x.id == rp.record.id) {
                 rec.outputs = added;
             }
@@ -1830,7 +1861,12 @@ impl App {
     fn after_command_step(&mut self, before: &[ObjectId]) {
         if !self.runner.is_active() {
             let added: Vec<ObjectId> = self.doc.objects().map(|o| o.id).filter(|id| !before.contains(id)).collect();
-            self.exactify_added(&added);
+            let inputs: Vec<ObjectId> = self.runner.finished.as_ref().map(|(_, inputs)| inputs.iter().flat_map(|i| match i { Input::Objects(v) => v.clone(), Input::Pick(id, _) => vec![*id], _ => Vec::new() }).collect()).unwrap_or_default();
+            if self.exactify_added(&inputs) {
+                // refused and undone: nothing of the command is left to record or constrain
+                self.runner.finished = None;
+                return;
+            }
             if !added.is_empty() {
                 if self.viewports[self.active].is_page() {
                     let page_name = self.viewports[self.active].name.clone();
@@ -3834,12 +3870,14 @@ impl App {
     pub fn exactify_solids(&mut self) {}
 
     /// A solid a command has just made without an exact body is rebuilt on the kernel; if the
-    /// kernel cannot rebuild it the command is refused and undone: no solid is made that is not exact.
+    /// kernel cannot rebuild it the command is refused and undone (true then): no solid is made
+    /// that is not exact. A command run on solids that were already not exact (copies, moves) is
+    /// only warned about, so those can still be handled.
     #[cfg(feature = "kernel-solidcore")]
-    fn exactify_added(&mut self, _added: &[ObjectId]) {
+    fn exactify_added(&mut self, inputs: &[ObjectId]) -> bool {
         let mut refused: Vec<String> = Vec::new();
         // what the command made or closed: closed solids with no exact body that it did not start with
-        let fresh: Vec<ObjectId> = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact.is_none()) && !self.inexact_before.contains(&o.id)).map(|o| o.id).collect();
+        let fresh: Vec<ObjectId> = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none()) && !self.inexact_before.contains(&o.id)).map(|o| o.id).collect();
         for id in &fresh {
             let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
             match tri_kernel::exactify(&b) {
@@ -3849,19 +3887,25 @@ impl App {
                 Err(e) => refused.push(format!("{e}")),
             }
         }
-        if let Some(why) = refused.first() {
-            let mut undone = 0;
-            while self.doc.undo_len() > self.undo_mark && undone < 64 {
-                self.doc.undo();
-                undone += 1;
-            }
-            let name = self.runner.last_command.clone().unwrap_or_default();
-            self.log.push(format!("{name} was refused: it would make a solid that is not exact ({why})."));
+        let Some(why) = refused.first().cloned() else { return false };
+        let name = self.command_name.clone();
+        if inputs.iter().any(|i| self.inexact_before.contains(i)) {
+            self.log.push(format!("{name}: the result is not an exact solid, as its input was not ({why})."));
+            return false;
         }
+        let undone = self.doc.undo_to(self.undo_mark);
+        if undone > 0 {
+            self.log.push(format!("{name} was refused and undone: it would make a solid that is not exact ({why})."));
+        } else {
+            self.log.push(format!("{name} made a solid that is not exact ({why}) and could not be undone."));
+        }
+        true
     }
 
     #[cfg(not(feature = "kernel-solidcore"))]
-    fn exactify_added(&mut self, _added: &[ObjectId]) {}
+    fn exactify_added(&mut self, _inputs: &[ObjectId]) -> bool {
+        false
+    }
 
     /// Open a model; false when it could not be read (the model on screen is then left as it was).
     pub fn open_path(&mut self, path: PathBuf) -> bool {
@@ -3886,7 +3930,9 @@ impl App {
         if ext != io::NATIVE_EXTENSION {
             // import into a fresh document and keep the open one until that has worked
             let previous = std::mem::replace(&mut self.doc, Document::new());
-            match self.import_into(&path) {
+            // a damaged file can make an importer panic: that is a failed import, not a crash
+            let imported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.import_into(&path))).unwrap_or_else(|_| Err(anyhow::anyhow!("the importer failed on this file")));
+            match imported {
                 Ok(n) => {
                     self.log.push(format!("Opened {} ({n} objects)", path.display()));
                     self.exactify_solids();
@@ -5091,7 +5137,10 @@ impl App {
             let mode = o.attributes.user_text.iter().find(|(k, _)| k == "DisplayMode").and_then(|(_, v)| DisplayMode::from_name(v)).unwrap_or(mode);
             let mode = if self.render_mesh_hidden && mode.shaded() && !od.is_curve { DisplayMode::Wireframe } else { mode };
             let selected = self.doc.is_selected(od.id) || self.selection_menu.as_ref().is_some_and(|m| m.hovered == Some(od.id));
-            let base: [u8; 3] = if selected {
+            let inexact = selected && matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none());
+            let base: [u8; 3] = if inexact {
+                self.colors.selected_inexact
+            } else if selected {
                 self.colors.selected
             } else if self.doc.is_locked(o) {
                 self.colors.locked
@@ -5959,7 +6008,8 @@ mod tests {
 
     #[test]
     fn saving_keeps_a_model_format_extension() {
-        assert_eq!(save_path(PathBuf::from("a/part.stl")), PathBuf::from("a/part.3dm"));
+        assert_eq!(save_path(PathBuf::from("a/part.stl")), PathBuf::from("a/part.stl.3dm"));
+        assert_eq!(save_path(PathBuf::from("housing.final")), PathBuf::from("housing.final.3dm"));
         assert_eq!(save_path(PathBuf::from("part")), PathBuf::from("part.3dm"));
         assert_eq!(save_path(PathBuf::from("part.TRI")), PathBuf::from("part.TRI"));
         assert_eq!(save_path(PathBuf::from("part.3dm")), PathBuf::from("part.3dm"));
@@ -6037,6 +6087,19 @@ mod tests {
         let line = app.doc.add(Geometry::Curve(tri_geom::NurbsCurve::polyline(vec![DVec3::ZERO, DVec3::new(0.0, 0.0, 6.0)]).unwrap()));
         run(&mut app, "Pipe", &[Input::Pick(line, DVec3::ZERO), Input::Number(0.5)]);
         assert!(app.doc.objects().any(|o| matches!(&o.geometry, Geometry::Brep(b) if tri_kernel::Solid::from_exact(b).is_some())), "{:?}", app.log);
+    }
+
+    #[test]
+    fn a_selected_solid_without_an_exact_body_has_its_own_colour() {
+        let mut app = app_with_rect();
+        let mut b = tri_geom::Brep::cuboid(&Plane::world_xy(), 4.0, 3.0, 2.0).unwrap();
+        b.exact = None;
+        let id = app.doc.add(Geometry::Brep(b));
+        app.doc.select(id, true);
+        app.build_batches();
+        let count = |app: &App, rgb: [u8; 3]| app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(rgb)[..3]).count();
+        assert!(count(&app, app.colors.selected_inexact) > 0, "drawn in the not-exact selection colour");
+        assert_eq!(count(&app, app.colors.selected), 0);
     }
 
     #[test]

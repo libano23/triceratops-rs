@@ -325,7 +325,7 @@ pub fn import(doc: &mut Document, path: &Path) -> Result<usize> {
                     let Some(&ord) = f.get(p) else { break };
                     let ord = ord as usize;
                     p += 1;
-                    if p + ord * 3 > f.len() {
+                    if ord.checked_mul(3).and_then(|n| n.checked_add(p)).is_none_or(|end| end > f.len()) {
                         break;
                     }
                     let coef: Vec<DVec3> = (0..ord).map(|i| DVec3::new(f[p + i], f[p + ord + i], f[p + 2 * ord + i])).collect();
@@ -354,7 +354,7 @@ pub fn import(doc: &mut Document, path: &Path) -> Result<usize> {
                     let (Some(&ou), Some(&ov)) = (f.get(p), f.get(p + 1)) else { break };
                     let (ou, ov) = (ou as usize, ov as usize);
                     p += 2;
-                    if p + ou * ov * 3 > f.len() {
+                    if ou.checked_mul(ov).and_then(|n| n.checked_mul(3)).and_then(|n| n.checked_add(p)).is_none_or(|end| end > f.len()) {
                         break;
                     }
                     let mut coef = vec![vec![DVec3::ZERO; ov]; ou];
