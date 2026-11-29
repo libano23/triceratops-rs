@@ -6046,6 +6046,68 @@ mod tests {
 
     #[cfg(feature = "kernel-solidcore")]
     #[test]
+    fn opening_a_3dm_rebuilds_a_free_form_solid_as_exact() {
+        use tri_geom::{Brep, Face, NurbsCurve, NurbsSurface};
+        // a loft through three closed sections, capped: a free-form wall and two planar caps,
+        // written as a legacy polysurface (trimmed faces, no exact body)
+        let section = |z: f64, r: f64, w: f64| {
+            let pts: Vec<DVec3> = (0..8)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / 8.0;
+                    let rr = r * (1.0 + w * (3.0 * a).cos());
+                    DVec3::new(rr * a.cos(), rr * a.sin(), z)
+                })
+                .collect();
+            NurbsCurve::periodic(3, pts).unwrap()
+        };
+        let wall = NurbsSurface::loft(&[section(0.0, 10.0, 0.15), section(8.0, 6.0, 0.1), section(15.0, 8.0, 0.2)], 3).unwrap();
+        let mut faces = vec![Face::untrimmed(wall)];
+        let open = Brep::new(faces.clone());
+        for (plane, pts) in open.naked_planar_loops() {
+            faces.push(Face::planar(&plane, vec![pts]).unwrap());
+        }
+        let mut legacy = Brep::new(faces);
+        legacy.orient_outward();
+        assert!(legacy.closed && legacy.exact.is_none());
+        let mesh = legacy.tessellate(64, 64);
+        let tess: f64 = (0..mesh.triangle_count()).map(|k| {
+            let (a, b, c) = mesh.triangle(k);
+            a.dot(b.cross(c)) / 6.0
+        }).sum::<f64>().abs();
+        let mut doc = Document::new();
+        doc.add(Geometry::Brep(legacy));
+        let dir = std::env::temp_dir().join(format!("triceratops-freeform-3dm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loft.3dm");
+        tri_doc::io3dm::save(&doc, &path, false).unwrap();
+        let mut app = app_with_rect();
+        assert!(app.open_path(path));
+        let _ = std::fs::remove_dir_all(&dir);
+        let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).collect();
+        assert_eq!(solids.len(), 1, "log: {:?}", app.log);
+        let b = &solids[0];
+        assert!(b.faces.iter().any(|f| f.surface.degree_u == 3 && f.surface.degree_v >= 2), "the free-form wall came back");
+        let solid = tri_kernel::Solid::from_exact(b).unwrap_or_else(|| panic!("the solid was rebuilt exact on open; log: {:?}", app.log));
+        let v = solid.volume().unwrap();
+        assert!(v > 0.0 && (v - tess).abs() <= 5e-3 * tess, "kernel volume {v} vs tessellated {tess}");
+        assert!(!app.doc.modified);
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn capping_a_loft_makes_an_exact_solid_and_is_not_refused() {
+        let ring = |z: f64, r: f64| tri_geom::NurbsCurve::circle(&Plane::from_normal(DVec3::new(0.0, 0.0, z), DVec3::Z), r).unwrap();
+        let wall = tri_geom::NurbsSurface::loft(&[ring(0.0, 5.0), ring(4.0, 3.0), ring(9.0, 6.0)], 3).unwrap();
+        let mut app = app_with_rect();
+        let id = app.doc.add(Geometry::Surface(wall));
+        run(&mut app, "Cap", &[Input::Objects(vec![id])]);
+        let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { panic!("Cap was undone: {:?}", app.log) };
+        assert!(b.closed && tri_kernel::Solid::from_exact(&b).is_some(), "the capped loft is an exact solid; log {:?}", app.log);
+        assert!(!app.log.iter().any(|l| l.contains("refused")), "{:?}", app.log);
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
     fn opening_a_3dm_rebuilds_its_solids_as_exact() {
         let mut app = app_with_rect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");

@@ -6,7 +6,10 @@
 //! The cross-section of each layer is read from the walls themselves: the iso-curve of every wall
 //! at the middle of the layer, cut to the part the wall's trims leave, is an exact line, arc or
 //! NURBS piece, not a sampled outline. The pieces are chained into loops and extruded by the
-//! kernel. The rebuilt solid is accepted only if its volume agrees with the legacy faces'.
+//! kernel. Polyhedra are sewn from flat sheets and solids of revolution turned from their
+//! meridian profile. Any other closed polysurface (lofts, sweeps, offsets, free-form faces read
+//! from a file) keeps its faces' surfaces and gets its trims made exact edges ([`crate::freeform`]).
+//! The rebuilt solid is accepted only if it has the legacy faces' shape ([`same_shape`]).
 
 use glam::{DVec2, DVec3};
 use solidcore_record::{Loop2, Region2, Vec2};
@@ -46,7 +49,6 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
             Err(refused("the rebuilt solid is not the polysurface's shape"))
         }
     };
-    let mut last: Option<KernelError> = None;
     // a stack of prisms along an axis: each candidate axis in turn
     let mut axes: Vec<DVec3> = vec![DVec3::Z, DVec3::X, DVec3::Y];
     for f in &b.faces {
@@ -61,25 +63,23 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
         }
         tried.push(a);
         if let Some(roles) = roles_for(b, a, diag) {
-            match rebuild(b, a, &roles, diag).and_then(finish) {
-                Ok(exact) => return Ok(exact),
-                Err(e) => last = Some(e),
+            if let Ok(exact) = rebuild(b, a, &roles, diag).and_then(finish) {
+                return Ok(exact);
             }
         }
     }
     if let Some(solid) = polyhedron(b, diag) {
-        match finish(solid) {
-            Ok(exact) => return Ok(exact),
-            Err(e) => last = Some(e),
+        if let Ok(exact) = finish(solid) {
+            return Ok(exact);
         }
     }
     if let Some(solid) = revolution(b, diag) {
-        match finish(solid) {
-            Ok(exact) => return Ok(exact),
-            Err(e) => last = Some(e),
+        if let Ok(exact) = finish(solid) {
+            return Ok(exact);
         }
     }
-    Err(last.unwrap_or_else(|| refused("the polysurface is not a stack of prisms along one axis, a polyhedron or a solid of revolution (a loft, a free-form face), which the solid kernel cannot rebuild yet")))
+    // any trimmed faces: the surfaces kept, the trims made exact edges, assembled by the kernel
+    crate::freeform::freeform(b, diag).and_then(finish)
 }
 
 /// A solid of revolution: its walls are surfaces of revolution about one axis and its other faces
@@ -394,8 +394,11 @@ fn same_shape(legacy: &Brep, exact: &Brep, diag: f64) -> bool {
     // legacy tessellations can have gaps, so only the legacy faces' points must lie on the rebuilt
     // solid, and the two must fill the same box
     let on = near(&ma, &mb);
-    let (la, lb) = (legacy.bounding_box(), exact.bounding_box());
-    let same_box = (la.min - lb.min).abs().max_element() <= tol && (la.max - lb.max).abs().max_element() <= tol;
+    // the boxes of the surfaces themselves, not of their control nets (which reach past a
+    // periodic or trimmed surface)
+    let mesh_box = |m: &tri_geom::Mesh| m.vertices.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let ((la_min, la_max), (lb_min, lb_max)) = (mesh_box(&legacy.tessellate(64, 64)), mesh_box(&mb));
+    let same_box = (la_min - lb_min).abs().max_element() <= tol && (la_max - lb_max).abs().max_element() <= tol;
     if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
         eprintln!("exactify: legacy points on the rebuilt solid {on}, same box {same_box} (tolerance {tol})");
     }

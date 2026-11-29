@@ -288,7 +288,7 @@ pub fn boolean_geometry_checked(a: &Geometry, b: &Geometry, op: BooleanOp) -> Re
         if ba.closed && bb.closed {
             match (exact_operand(ba), exact_operand(bb)) {
                 (Ok(ea), Ok(eb)) => return exact_boolean(&Geometry::Brep(ea), &Geometry::Brep(eb), op).unwrap_or_else(|| Err("the operands are not exact solids".into())),
-                // free-form faces the kernel cannot rebuild (a thread, a loft): the surface Boolean below
+                // a solid the kernel cannot rebuild (trims that pair up into no edges): the surface Boolean below
                 (Err(e), _) | (_, Err(e)) => tri_geom::job::note(format!("a solid that is not exact stays on the surface Boolean ({e})")),
             }
         }

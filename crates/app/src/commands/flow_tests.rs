@@ -3513,3 +3513,182 @@ fn legacy_cones_and_truncated_cones_are_rebuilt_exact() {
         assert!((v - volume).abs() < 1e-6 * volume, "{name}: {v} vs {volume}");
     }
 }
+
+// ---- free-form solids rebuilt exact on the kernel ----
+
+#[cfg(feature = "kernel-solidcore")]
+mod freeform_exact {
+    use super::*;
+    use tri_geom::{Brep, NurbsCurve, NurbsSurface};
+    use tri_kernel::Solid;
+
+    /// The volume a fine tessellation of the polysurface's own faces encloses (where they are
+    /// oriented alike).
+    fn mesh_volume(b: &Brep) -> f64 {
+        enclosed(&b.tessellate(64, 64))
+    }
+
+    /// The volume a mesh encloses.
+    fn enclosed(m: &tri_geom::Mesh) -> f64 {
+        (0..m.triangle_count()).map(|k| {
+            let (a, b, c) = m.triangle(k);
+            a.dot(b.cross(c)) / 6.0
+        }).sum::<f64>().abs()
+    }
+
+    /// The polysurface `b` (closed, no exact body) rebuilt on the kernel: its exact volume,
+    /// checked against the tessellation of the rebuilt solid within `rel`.
+    fn rebuilt_volume(b: &Brep, rel: f64) -> f64 {
+        assert!(b.closed && b.exact.is_none(), "a closed polysurface without an exact body");
+        let exact = tri_kernel::exactify(b).unwrap_or_else(|e| panic!("not rebuilt: {e}"));
+        let solid = Solid::from_exact(&exact).expect("the rebuilt solid carries a valid exact body");
+        let v = solid.volume().unwrap();
+        let m = enclosed(&tri_kernel::export_mesh(&exact).expect("a mesh of the rebuilt solid"));
+        assert!(v > 0.0 && (v - m).abs() <= rel * m, "kernel volume {v} vs its tessellation {m}");
+        v
+    }
+
+    fn only_brep(h: &Harness) -> Brep {
+        let breps: Vec<Brep> = h.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).collect();
+        assert_eq!(breps.len(), 1, "log: {:?}", h.log);
+        breps.into_iter().next().unwrap()
+    }
+
+    /// A wobbly closed section at height `z`.
+    fn section(z: f64, r: f64, wobble: f64) -> NurbsCurve {
+        use std::f64::consts::PI;
+        let pts: Vec<DVec3> = (0..8)
+            .map(|i| {
+                let a = 2.0 * PI * i as f64 / 8.0;
+                let rr = r * (1.0 + wobble * (3.0 * a).cos());
+                DVec3::new(rr * a.cos(), rr * a.sin(), z)
+            })
+            .collect();
+        NurbsCurve::periodic(3, pts).unwrap()
+    }
+
+    /// A closed solid lofted through three wobbly closed sections and capped, as Loft and Cap
+    /// make it (no exact body yet).
+    pub(crate) fn capped_loft() -> Brep {
+        let loft = NurbsSurface::loft(&[section(0.0, 10.0, 0.15), section(8.0, 6.0, 0.1), section(15.0, 8.0, 0.2)], 3).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(loft));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let b = only_brep(&h);
+        assert!(b.exact.is_none());
+        b
+    }
+
+    #[test]
+    fn a_capped_loft_of_closed_curves_is_an_exact_solid() {
+        let b = capped_loft();
+        assert!(b.faces.iter().any(|f| f.surface.degree_u == 3 && f.surface.degree_v >= 2), "a free-form wall");
+        let v = rebuilt_volume(&b, 5e-3);
+        assert!((v - mesh_volume(&b)).abs() < 5e-3 * v, "{v} vs the legacy faces' {}", mesh_volume(&b));
+    }
+
+    #[test]
+    fn a_capped_loft_of_two_curves_is_an_exact_solid() {
+        let loft = NurbsSurface::loft(&[section(0.0, 5.0, 0.2), section(6.0, 7.0, -0.1)], 1).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(loft));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let b = only_brep(&h);
+        let v = rebuilt_volume(&b, 5e-3);
+        assert!((v - mesh_volume(&b)).abs() < 5e-3 * v, "{v} vs the legacy faces' {}", mesh_volume(&b));
+    }
+
+    #[test]
+    fn a_capped_revolved_profile_is_an_exact_solid() {
+        // a free-form profile turned once round Z: open at both ends, capped with two discs
+        let mut h = Harness::new();
+        let profile = NurbsCurve::interpolate(&[DVec3::new(6.0, 0.0, 0.0), DVec3::new(8.0, 0.0, 3.0), DVec3::new(5.0, 0.0, 7.0), DVec3::new(7.0, 0.0, 10.0)], 3).unwrap();
+        let line = h.doc.add(Geometry::Curve(profile));
+        h.doc.clear_selection();
+        h.start("Revolve");
+        h.objects(vec![line]);
+        h.option("Axis", None);
+        h.option("WorldZ", None);
+        h.point(0.0, 0.0, 0.0);
+        h.option("FullCircle", None);
+        let srf = h.doc.objects().find(|o| matches!(o.geometry, Geometry::Surface(_))).expect("the revolved surface").id;
+        h.start("Cap");
+        h.objects(vec![srf]);
+        rebuilt_volume(&only_brep(&h), 5e-3);
+    }
+
+    #[test]
+    fn a_capped_slanted_sweep_is_an_exact_solid() {
+        // a closed free-form section swept along a slanted line: the caps lie across the
+        // section's plane, not across the sweep
+        let wall = NurbsSurface::extrude(&section(0.0, 6.0, 0.25), DVec3::new(3.0, 1.0, 9.0)).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(wall));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let v = rebuilt_volume(&only_brep(&h), 5e-3);
+        assert!(v > 100.0, "{v}");
+    }
+
+    /// A curved open surface: a loft between an arc-like and a wavy open curve.
+    fn curved_patch() -> NurbsSurface {
+        let a = NurbsCurve::interpolate(&[DVec3::new(0.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 2.0), DVec3::new(10.0, 0.0, 0.0)], 2).unwrap();
+        let b = NurbsCurve::interpolate(&[DVec3::new(0.0, 8.0, 1.0), DVec3::new(3.0, 8.0, -1.0), DVec3::new(7.0, 8.0, 2.0), DVec3::new(10.0, 8.0, 1.0)], 3).unwrap();
+        NurbsSurface::loft(&[a, b], 1).unwrap()
+    }
+
+    #[test]
+    fn extrudesrf_of_a_curved_surface_is_an_exact_solid() {
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(curved_patch()));
+        h.doc.clear_selection();
+        h.start("ExtrudeSrf");
+        h.objects(vec![id]);
+        h.option("Direction", None);
+        h.option("WorldZ", None);
+        h.number(4.0);
+        let solid = h.doc.objects().find(|o| o.geometry.is_solid()).expect("a solid from ExtrudeSrf");
+        let Geometry::Brep(b) = &solid.geometry else { panic!() };
+        let v = rebuilt_volume(b, 5e-3);
+        // extruded straight up by 4 over a patch whose plan is the 10 x 8 rectangle
+        assert!((v - 320.0).abs() < 1.0, "{v}");
+    }
+
+    #[test]
+    fn offsetsrf_solid_of_a_curved_surface_is_an_exact_solid() {
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(curved_patch()));
+        h.doc.clear_selection();
+        h.start("OffsetSrf");
+        h.objects(vec![id]);
+        h.option("Solid", None);
+        h.number(1.0);
+        let solid = h.doc.objects().find(|o| o.geometry.is_solid()).expect("a solid from OffsetSrf");
+        let Geometry::Brep(b) = &solid.geometry else { panic!() };
+        let v = rebuilt_volume(b, 5e-3);
+        // a shell 1 thick over the patch: its volume is the patch's area less what the
+        // patch's bend takes on its concave side (a few per cent here)
+        let area: f64 = {
+            let m = tri_geom::Face::untrimmed(curved_patch()).tessellate(64, 64);
+            (0..m.triangle_count()).map(|k| {
+                let (a, b, c) = m.triangle(k);
+                (b - a).cross(c - a).length() / 2.0
+            }).sum()
+        };
+        assert!(v < area && v > 0.9 * area, "{v} vs the patch's area {area}");
+    }
+
+    #[test]
+    fn a_polysurface_with_a_hole_is_refused_not_faked() {
+        // the capped loft less one cap, said to be closed: it has an open edge
+        let mut b = capped_loft();
+        b.faces.pop();
+        b.closed = true;
+        match tri_kernel::exactify(&b) {
+            Err(tri_kernel::KernelError::Refused(why)) => assert!(!why.is_empty()),
+            other => panic!("an open polysurface must be refused: {other:?}"),
+        }
+    }
+}

@@ -134,7 +134,7 @@ fn pcurve(c: &Curve2) -> Result<NurbsCurve, KernelError> {
 }
 
 /// The face's surface in the parameters its loops are in.
-fn nurbs_surface(s: &Surface, domain: [[f64; 2]; 2]) -> Result<NurbsSurface, KernelError> {
+pub(crate) fn nurbs_surface(s: &Surface, domain: [[f64; 2]; 2]) -> Result<NurbsSurface, KernelError> {
     let bad = |e: tri_geom::GeomError| refused(&e.to_string());
     let v3 = |p: &[f64; 3]| DVec3::new(p[0], p[1], p[2]);
     match s {

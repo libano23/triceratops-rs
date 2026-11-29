@@ -12,6 +12,8 @@ mod exactify;
 #[cfg(feature = "solidcore")]
 mod faces;
 #[cfg(feature = "solidcore")]
+mod freeform;
+#[cfg(feature = "solidcore")]
 mod pipe;
 #[cfg(feature = "solidcore")]
 mod screw;

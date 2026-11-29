@@ -13,9 +13,11 @@ before tagging a release, rename "Unreleased" to the version and date (see
   undone, with the reason in the log; no solid without an exact body is made any more. Threads
   (a closed section swept along a helix: Sweep1, Locust's Extrude Along Curve) are the kernel's
   exact screw, capped, and Pipe along a line or a circular arc is an exact cylinder or turned
-  circle. Not available as solids until the kernel can build them: a pipe along a free-form
-  rail, fillets and blends of solids, OffsetSrf and ExtrudeSrf of curved surfaces, lofts closed
-  into solids. Solids read from a file that cannot be rebuilt are kept and listed.
+  circle. Lofts capped or joined into solids, capped revolves and sweeps, ExtrudeSrf and
+  OffsetSrf of curved surfaces, and solids with free-form faces read from a file are exact
+  solids too: their faces keep their surfaces and their trims become exact edges (the surface's
+  own iso-curve where a trim runs along one, else a line or a fitted cubic), put together by the
+  kernel. Solids read from a file that cannot be rebuilt are kept and listed.
 
 ### Security and data safety
 
@@ -43,9 +45,9 @@ before tagging a release, rename "Unreleased" to the version and date (see
   revolves) and every polysurface whose walls all run along one axis (prisms, prisms with holes, stacked and
   cut prisms, which is what ExtrudeCrv, MakeHole and the Booleans of those gave): each layer's
   section is read from the walls (lines, arcs and NURBS pieces, not the sampled trims) and
-  extruded by the kernel. Solids the kernel cannot rebuild yet (revolves, lofts, free-form
-  faces, threads) stay as they are and are reported; a Boolean on them still uses the surface
-  Boolean.
+  extruded by the kernel; any other closed polysurface of trimmed faces is rebuilt from its
+  faces' surfaces with exact edges. Solids the kernel cannot rebuild stay as they are and are
+  reported; a Boolean on them still uses the surface Boolean.
 * ExtrudeCrv of a closed planar curve makes an exact solid (it was a plain polysurface), so the
   Booleans and MakeHole on it run on the solid kernel: clean faces, a true cylinder in the hole and
   an exact STEP export, instead of the surface Boolean's sampled trims and spurious faces. Solids
