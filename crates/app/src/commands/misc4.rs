@@ -280,6 +280,19 @@ pub fn boolean_geometry(a: &Geometry, b: &Geometry, op: BooleanOp) -> Option<Geo
 
 /// `boolean_geometry` saying why there is no result ("cancelled", "Boolean too complex …").
 pub fn boolean_geometry_checked(a: &Geometry, b: &Geometry, op: BooleanOp) -> Result<Geometry, String> {
+    // solids are exact or refused: a polysurface that has no exact body is rebuilt first (a solid
+    // from a file, or from an older version), and the surface Boolean's sampled trims never
+    // make a solid
+    #[cfg(feature = "kernel-solidcore")]
+    if let (Geometry::Brep(ba), Geometry::Brep(bb)) = (a, b) {
+        if ba.closed && bb.closed {
+            match (exact_operand(ba), exact_operand(bb)) {
+                (Ok(ea), Ok(eb)) => return exact_boolean(&Geometry::Brep(ea), &Geometry::Brep(eb), op).unwrap_or_else(|| Err("the operands are not exact solids".into())),
+                // free-form faces the kernel cannot rebuild (a thread, a loft): the surface Boolean below
+                (Err(e), _) | (_, Err(e)) => tri_geom::job::note(format!("a solid that is not exact stays on the surface Boolean ({e})")),
+            }
+        }
+    }
     #[cfg(feature = "kernel-solidcore")]
     if let Some(r) = exact_boolean(a, b, op) {
         return r;
@@ -295,6 +308,15 @@ pub fn boolean_geometry_checked(a: &Geometry, b: &Geometry, op: BooleanOp) -> Re
         return Err("the result is empty".into());
     }
     Ok(Geometry::Mesh(m))
+}
+
+/// The solid with a valid exact body: itself, or rebuilt on the kernel.
+#[cfg(feature = "kernel-solidcore")]
+pub fn exact_operand(b: &Brep) -> Result<Brep, String> {
+    if tri_kernel::Solid::from_exact(b).is_some() {
+        return Ok(b.clone());
+    }
+    tri_kernel::exactify(b).map_err(|e| format!("this solid is not exact and cannot be made exact: {e}"))
 }
 
 /// Boolean of two solids that both carry a valid exact body, on the solidcore kernel. `None` when

@@ -91,6 +91,17 @@ fn circle_of(curve: &NurbsCurve, samples: &[DVec3]) -> Option<(DVec3, f64)> {
     pts.iter().all(|p| ((*p - c).length() - r).abs() <= 1e-9 * r.max(1.0)).then_some((c, r))
 }
 
+/// The segments of an open or closed planar curve piece (lines, conics, cubics, Béziers).
+pub(crate) fn segs_of(curve: &NurbsCurve, to2: &impl Fn(DVec3) -> Vec2) -> Result<Vec<Seg2>, KernelError> {
+    let mut out = Vec::new();
+    for piece in bezier_pieces(curve)? {
+        if let Some(s) = segment(&piece, to2)? {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
 /// One Bézier piece of a NURBS: control points and weights, `degree + 1` of each.
 struct Piece {
     degree: usize,
@@ -182,7 +193,7 @@ fn segment(b: &Piece, to2: &impl Fn(DVec3) -> Vec2) -> Result<Option<Seg2>, Kern
     }))
 }
 
-fn reversed(s: Seg2) -> Seg2 {
+pub(crate) fn reversed(s: Seg2) -> Seg2 {
     match s {
         Seg2::Line { a, b } => Seg2::Line { a: b, b: a },
         Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center, radius, start: start + sweep, sweep: -sweep },
@@ -219,7 +230,7 @@ fn with_end(s: Seg2, e: Vec2) -> Seg2 {
 
 /// Each segment ends exactly where the next starts and the last where the first starts: the
 /// pieces of a split curve differ by rounding, and the kernel wants a closed loop.
-fn close_exactly(segs: &mut [Seg2]) {
+pub(crate) fn close_exactly(segs: &mut [Seg2]) {
     let n = segs.len();
     for i in 0..n {
         let next = start_of(&segs[(i + 1) % n]);

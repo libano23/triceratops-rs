@@ -6,6 +6,8 @@
 #[cfg(feature = "solidcore")]
 mod convert;
 #[cfg(feature = "solidcore")]
+mod exactify;
+#[cfg(feature = "solidcore")]
 mod faces;
 #[cfg(feature = "solidcore")]
 mod solid;
@@ -16,6 +18,8 @@ mod step;
 
 #[cfg(feature = "solidcore")]
 pub use solid::{BooleanOp, KernelError, Solid};
+#[cfg(feature = "solidcore")]
+pub use exactify::exactify;
 #[cfg(feature = "solidcore")]
 pub use mesh::export_mesh;
 #[cfg(feature = "solidcore")]

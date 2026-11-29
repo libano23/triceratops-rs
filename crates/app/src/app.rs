@@ -1822,6 +1822,7 @@ impl App {
     fn after_command_step(&mut self, before: &[ObjectId]) {
         if !self.runner.is_active() {
             let added: Vec<ObjectId> = self.doc.objects().map(|o| o.id).filter(|id| !before.contains(id)).collect();
+            self.exactify_added(&added);
             if !added.is_empty() {
                 if self.viewports[self.active].is_page() {
                     let page_name = self.viewports[self.active].name.clone();
@@ -3790,6 +3791,61 @@ impl App {
         }
     }
 
+    /// Rebuild the solids of the open model that have no exact body (every solid from a file,
+    /// whatever program wrote it) on the solid kernel. Those the kernel cannot rebuild stay as
+    /// they are and are listed.
+    #[cfg(feature = "kernel-solidcore")]
+    pub fn exactify_solids(&mut self) {
+        let todo: Vec<(ObjectId, tri_geom::Brep)> = self.doc.objects().filter_map(|o| match &o.geometry {
+            Geometry::Brep(b) if b.closed && tri_kernel::Solid::from_exact(b).is_none() => Some((o.id, b.clone())),
+            _ => None,
+        }).collect();
+        if todo.is_empty() {
+            return;
+        }
+        let (mut done, mut failed) = (0, Vec::new());
+        for (id, b) in todo {
+            match tri_kernel::exactify(&b) {
+                Ok(exact) => {
+                    self.doc.replace_geometry(id, Geometry::Brep(exact));
+                    done += 1;
+                }
+                Err(e) => failed.push(format!("#{id}: {e}")),
+            }
+        }
+        self.doc.modified = false;
+        if done > 0 {
+            self.log.push(format!("{done} solids were rebuilt as exact solids."));
+        }
+        for f in failed {
+            self.log.push(format!("Not an exact solid, left as it is: {f}"));
+        }
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    pub fn exactify_solids(&mut self) {}
+
+    /// A solid a command has just made without an exact body is rebuilt on the kernel; one the
+    /// kernel cannot rebuild is reported.
+    #[cfg(feature = "kernel-solidcore")]
+    fn exactify_added(&mut self, added: &[ObjectId]) {
+        for id in added {
+            let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
+            if !b.closed || tri_kernel::Solid::from_exact(&b).is_some() {
+                continue;
+            }
+            match tri_kernel::exactify(&b) {
+                Ok(exact) => {
+                    self.doc.replace_geometry(*id, Geometry::Brep(exact));
+                }
+                Err(e) => self.log.push(format!("#{id} is not an exact solid: {e}")),
+            }
+        }
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn exactify_added(&mut self, _added: &[ObjectId]) {}
+
     /// Open a model; false when it could not be read (the model on screen is then left as it was).
     pub fn open_path(&mut self, path: PathBuf) -> bool {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -3802,6 +3858,7 @@ impl App {
                     if skipped > 0 {
                         self.log.push(format!("{skipped} objects of unsupported types were skipped."));
                     }
+                    self.exactify_solids();
                     self.zoom_extents(false, true);
                     return true;
                 }
@@ -3815,6 +3872,7 @@ impl App {
             match self.import_into(&path) {
                 Ok(n) => {
                     self.log.push(format!("Opened {} ({n} objects)", path.display()));
+                    self.exactify_solids();
                     self.doc.modified = false;
                     self.zoom_extents(false, true);
                     return true;
@@ -3831,6 +3889,7 @@ impl App {
                 let n = state.objects.len();
                 self.doc.load_state(state, settings, Some(path.clone()));
                 self.log.push(format!("Opened {} ({n} objects)", path.display()));
+                self.exactify_solids();
                 self.zoom_extents(false, true);
                 true
             }
@@ -5916,6 +5975,18 @@ mod tests {
         let name = crate::autosave::path_in(d, Some(&a)).file_name().unwrap().to_string_lossy().to_string();
         assert_eq!(crate::autosave::title_of(&name), "part");
         assert_eq!(crate::autosave::title_of("Untitled-123.autosave.3dm"), "Untitled-123");
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn opening_a_3dm_rebuilds_its_solids_as_exact() {
+        let mut app = app_with_rect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
+        assert!(app.open_path(path));
+        let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
+        assert!(!solids.is_empty());
+        assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "every solid has an exact body; log: {:?}", app.log);
+        assert!(!app.doc.modified, "opening a file does not make it modified");
     }
 
     #[test]

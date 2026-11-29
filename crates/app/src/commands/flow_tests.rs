@@ -1964,7 +1964,7 @@ mod exact_solids {
     }
 
     #[test]
-    fn legacy_operands_keep_the_legacy_path() {
+    fn legacy_prism_operands_are_rebuilt_exact() {
         let mut h = Harness::new();
         let a = h.doc.add(Geometry::Brep(Brep::cuboid(&Plane::world_xy(), 10.0, 10.0, 10.0).unwrap()));
         let moved = Plane { origin: DVec3::new(5.0, 5.0, 5.0), ..Plane::world_xy() };
@@ -1972,20 +1972,20 @@ mod exact_solids {
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
         let r = only_brep(&h);
-        assert!(r.exact.is_none(), "legacy operands give a legacy result");
+        assert!(r.exact.is_some(), "a legacy box is rebuilt on the kernel, so its Boolean is exact");
         let v = Document::volume_of(&Geometry::Brep(r)).unwrap().0;
         assert!((v - 1875.0).abs() < 2.0, "union volume {v}");
     }
 
     #[test]
-    fn an_exact_and_a_legacy_operand_take_the_legacy_path() {
+    fn an_exact_and_a_legacy_prism_operand_give_an_exact_result() {
         let mut h = Harness::new();
         let a = add(&mut h, &Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap());
         let moved = Plane { origin: DVec3::new(5.0, 5.0, 5.0), ..Plane::world_xy() };
         let b = h.doc.add(Geometry::Brep(Brep::cuboid(&moved, 10.0, 10.0, 10.0).unwrap()));
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
-        assert!(only_brep(&h).exact.is_none());
+        assert!(only_brep(&h).exact.is_some());
     }
 
     #[test]
@@ -3415,4 +3415,40 @@ fn extruded_prisms_boolean_and_makehole_stay_exact() {
     assert!(b.exact.is_some(), "the hole was cut on the solid kernel; log: {:?}", h.log);
     assert!(b.faces.iter().any(|f| f.surface.degree_u == 2 || f.surface.degree_v == 2), "a true cylinder wall: {:?}", b.faces.iter().map(|f| (f.surface.degree_u, f.surface.degree_v, f.surface.count_u, f.surface.count_v, f.loops.iter().map(|l| l.len()).collect::<Vec<_>>())).collect::<Vec<_>>());
     assert!(b.faces.iter().all(|f| f.loops.iter().all(|l| l.len() < 700)), "hole trims are not sampled by the thousand");
+}
+
+/// test_models/boolean.3dm holds a polysurface made by the old Boolean and MakeHole (sampled
+/// trims, no exact body): it is rebuilt as an exact solid.
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn a_legacy_solid_from_a_3dm_file_becomes_exact() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
+    let (state, _, _) = tri_doc::io3dm::load(&path).unwrap();
+    let brep = state.objects.values().find_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).expect("a solid in the file");
+    assert!(brep.exact.is_none());
+    let exact = tri_kernel::exactify(&brep).unwrap_or_else(|e| panic!("{e}"));
+    assert!(exact.closed && exact.exact_valid().is_some());
+    for f in &exact.faces { let bb = f.bounding_box(); eprintln!("EXACT face loops {:?} bbox {:.2?} {:.2?}", f.loops.iter().map(|l| l.len()).collect::<Vec<_>>(), bb.min, bb.max); }
+    eprintln!("EXACT faces {:?}", exact.faces.iter().map(|f| (f.surface.degree_u, f.surface.degree_v, f.loops.iter().map(|l| l.len()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    assert!(exact.faces.iter().any(|f| f.surface.degree_u == 2 || f.surface.degree_v == 2), "the hole is a true cylinder");
+}
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn legacy_boxes_cylinders_and_notched_prisms_are_rebuilt_exact() {
+    use tri_geom::NurbsCurve;
+    let vol = |b: &tri_geom::Brep| tri_kernel::Solid::from_exact(b).expect("exact").volume().unwrap();
+    // a box
+    let bx = tri_geom::Brep::cuboid(&Plane::world_xy(), 4.0, 3.0, 2.0).unwrap();
+    assert!((vol(&tri_kernel::exactify(&bx).unwrap()) - 24.0).abs() < 1e-6);
+    // a cylinder and a prism of a rounded profile, as the old ExtrudeCrv made them
+    for (curve, area) in [
+        (NurbsCurve::circle(&Plane::world_xy(), 2.0).unwrap(), std::f64::consts::PI * 4.0),
+        (NurbsCurve::polyline(vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(6.0, 0.0, 0.0), DVec3::new(6.0, 2.0, 0.0), DVec3::new(2.0, 2.0, 0.0), DVec3::new(2.0, 5.0, 0.0), DVec3::new(0.0, 5.0, 0.0), DVec3::new(0.0, 0.0, 0.0)]).unwrap(), 12.0 + 6.0),
+    ] {
+        let mut b = super::misc4::prism_brep(&curve, &Plane::from_normal(DVec3::new(0.0, 0.0, 1.5), DVec3::Z), 1.5).expect("prism");
+        b.exact = None;
+        let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{e}"));
+        assert!((vol(&e) - area * 3.0).abs() < 1e-6 * area * 3.0 + 1e-6, "{} vs {}", vol(&e), area * 3.0);
+    }
 }
