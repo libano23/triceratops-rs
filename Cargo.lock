@@ -536,7 +536,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cadcraft-color"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "serde",
 ]
@@ -544,7 +544,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-constraints"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "cadcraft-doc",
  "cadcraft-geom",
@@ -555,7 +555,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-doc"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "cadcraft-color",
  "cadcraft-geom",
@@ -567,7 +567,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-dwg"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "acadrust",
 ]
@@ -575,7 +575,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-dxf"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -583,7 +583,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-fonts"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "cadcraft-geom",
  "skrifa 0.47.0",
@@ -592,7 +592,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-geom"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "serde",
 ]
@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-io"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "cadcraft-color",
  "cadcraft-doc",
@@ -617,7 +617,7 @@ dependencies = [
 [[package]]
 name = "cadcraft-render"
 version = "0.3.0"
-source = "git+https://github.com/storytold/cadcraft#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
+source = "git+https://github.com/storytold/cadcraft?rev=59631c8d4f9ffe6c08c5c2065ea17504e53bf821#59631c8d4f9ffe6c08c5c2065ea17504e53bf821"
 dependencies = [
  "cadcraft-color",
  "cadcraft-doc",

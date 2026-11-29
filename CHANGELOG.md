@@ -7,6 +7,24 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## Unreleased
 
+### Security and data safety
+
+* MCP assistants can no longer run programs or scripts (`Run`, `RunPythonScript`, `LoadScript`,
+  `RunScript`, `ReadCommandFile`), save or export files (`Save*`, `Export*`, `IncrementalSave`) or
+  change the working folder; the README said so for Save but it was not true.
+* Saving writes a temporary file and renames it over the target, so a crash cannot leave a
+  truncated model. `Save` keeps `.3dm` or `.tri` and turns any other extension into `.3dm`.
+* Opening a file that cannot be imported leaves the open model alone; an autosave that cannot be
+  read is not deleted; autosave file names carry a hash of the full path, so two models with one
+  name no longer share an autosave.
+* The undo stack is also limited to about 1 GiB, not only to 200 steps.
+* Damaged or hostile files: `.tri` geometry with inconsistent counts or indices is refused, layers
+  are repaired, a block that contains itself stops at a fixed depth, zip entries are bounds
+  checked and capped, mesh headers cannot pre-allocate gigabytes, the `.3dm` reader checks every
+  pointer and length the C library hands it, and NaN no longer panics a sort.
+* Licences: `THIRD_PARTY_NOTICES.md` and `licenses/` ship in the AppImage and the Windows zip;
+  cadcraft is pinned to a revision.
+
 ### Fixed
 
 * Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another

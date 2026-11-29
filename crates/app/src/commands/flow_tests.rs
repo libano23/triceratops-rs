@@ -3331,6 +3331,7 @@ fn tall_prism_minus_low_prism_has_the_right_volume() {
 /// point along the construction plane's normal through the command's base.
 #[test]
 fn height_prompts_have_a_distance_axis() {
+    #[allow(clippy::type_complexity)]
     let cases: &[(&str, &[(f64, f64, f64)], &[f64])] = &[
         ("Box", &[(0.0, 0.0, 0.0), (4.0, 3.0, 0.0)], &[]),
         ("Cylinder", &[(0.0, 0.0, 0.0)], &[2.0]),

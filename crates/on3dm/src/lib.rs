@@ -186,6 +186,9 @@ unsafe fn cstr(p: *const c_char) -> String {
 
 /// openNURBS knot vectors omit the two superfluous end knots; add them back.
 fn full_knots(on_knots: &[f64]) -> Vec<f64> {
+    if on_knots.is_empty() {
+        return Vec::new();
+    }
     let mut k = Vec::with_capacity(on_knots.len() + 2);
     k.push(on_knots[0]);
     k.extend_from_slice(on_knots);
@@ -197,25 +200,40 @@ fn on_knots(full: &[f64]) -> Vec<f64> {
     full[1..full.len() - 1].to_vec()
 }
 
-unsafe fn read_surface(rational: c_int, ou: c_int, ov: c_int, cu: c_int, cvv: c_int, kuc: c_int, kvc: c_int, ku: *const f64, kv: *const f64, cv: *const f64) -> Surface {
-    let n = (cu * cvv) as usize;
-    let cvs = std::slice::from_raw_parts(cv, n * 4);
+/// A slice over memory the C shim owns; empty when the pointer is null or the length is not
+/// positive, so a damaged file cannot turn into an out-of-bounds read.
+unsafe fn shim_slice<'a, T>(p: *const T, len: usize) -> &'a [T] {
+    if p.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(p, len)
+    }
+}
+
+/// `n` items of `per` numbers each, `None` when the counts are negative, overflow or are not backed by data.
+fn counted(n: c_int, per: usize, data: &[f64]) -> Option<usize> {
+    let n = usize::try_from(n).ok()?;
+    (n.checked_mul(per)? == data.len()).then_some(n)
+}
+
+unsafe fn read_surface(rational: c_int, ou: c_int, ov: c_int, cu: c_int, cvv: c_int, kuc: c_int, kvc: c_int, ku: *const f64, kv: *const f64, cv: *const f64) -> Option<Surface> {
+    let (cuu, cvu) = (usize::try_from(cu).ok()?, usize::try_from(cvv).ok()?);
+    let n = cuu.checked_mul(cvu)?;
+    let cvs = shim_slice(cv, n.checked_mul(4)?);
+    if n == 0 || cvs.len() != n * 4 || ou < 2 || ov < 2 || kuc < 2 || kvc < 2 {
+        return None;
+    }
+    let (ku, kv) = (shim_slice(ku, kuc as usize), shim_slice(kv, kvc as usize));
+    if ku.len() != kuc as usize || kv.len() != kvc as usize {
+        return None;
+    }
     let mut control_points = Vec::with_capacity(n);
     let mut weights = Vec::with_capacity(n);
     for i in 0..n {
         control_points.push([cvs[i * 4], cvs[i * 4 + 1], cvs[i * 4 + 2]]);
         weights.push(if rational != 0 { cvs[i * 4 + 3] } else { 1.0 });
     }
-    Surface {
-        degree_u: (ou - 1) as usize,
-        degree_v: (ov - 1) as usize,
-        count_u: cu as usize,
-        count_v: cvv as usize,
-        control_points,
-        weights,
-        knots_u: full_knots(std::slice::from_raw_parts(ku, kuc as usize)),
-        knots_v: full_knots(std::slice::from_raw_parts(kv, kvc as usize)),
-    }
+    Some(Surface { degree_u: (ou - 1) as usize, degree_v: (ov - 1) as usize, count_u: cuu, count_v: cvu, control_points, weights, knots_u: full_knots(ku), knots_v: full_knots(kv) })
 }
 
 /// Read a `.3dm` file.
@@ -249,27 +267,45 @@ pub fn read(path: &Path) -> Result<Model, Error> {
                     Geometry::Instance { block: idef as usize, xform: xf }
                 }
                 1 => {
-                    let p = on3dm_object_point(h, i);
-                    Geometry::Point([*p, *p.add(1), *p.add(2)])
+                    let p = shim_slice(on3dm_object_point(h, i), 3);
+                    if p.len() != 3 {
+                        unsupported += 1;
+                        all.push(None);
+                        continue;
+                    }
+                    Geometry::Point([p[0], p[1], p[2]])
                 }
                 2 => {
                     let (mut rational, mut order, mut cvc, mut kc) = (0, 0, 0, 0);
                     let (mut knots, mut cv): (*const f64, *const f64) = (std::ptr::null(), std::ptr::null());
                     on3dm_object_curve(h, i, &mut rational, &mut order, &mut cvc, &mut kc, &mut knots, &mut cv);
-                    let cvs = std::slice::from_raw_parts(cv, cvc as usize * 4);
+                    let cvs = shim_slice(cv, usize::try_from(cvc).unwrap_or(0).saturating_mul(4));
+                    let ks = shim_slice(knots, usize::try_from(kc).unwrap_or(0));
+                    if counted(cvc, 4, cvs).is_none() || cvc < 1 || order < 2 || ks.len() < 2 {
+                        unsupported += 1;
+                        all.push(None);
+                        continue;
+                    }
                     let mut control_points = Vec::new();
                     let mut weights = Vec::new();
                     for k in 0..cvc as usize {
                         control_points.push([cvs[k * 4], cvs[k * 4 + 1], cvs[k * 4 + 2]]);
                         weights.push(if rational != 0 { cvs[k * 4 + 3] } else { 1.0 });
                     }
-                    Geometry::Curve(Curve { degree: (order - 1) as usize, control_points, weights, knots: full_knots(std::slice::from_raw_parts(knots, kc as usize)) })
+                    Geometry::Curve(Curve { degree: (order - 1) as usize, control_points, weights, knots: full_knots(ks) })
                 }
                 3 => {
                     let (mut r, mut ou, mut ov, mut cu, mut cvv, mut kuc, mut kvc) = (0, 0, 0, 0, 0, 0, 0);
                     let (mut ku, mut kv, mut cv): (*const f64, *const f64, *const f64) = (std::ptr::null(), std::ptr::null(), std::ptr::null());
                     on3dm_object_surface(h, i, &mut r, &mut ou, &mut ov, &mut cu, &mut cvv, &mut kuc, &mut kvc, &mut ku, &mut kv, &mut cv);
-                    Geometry::Surface(read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv))
+                    match read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv) {
+                        Some(surface) => Geometry::Surface(surface),
+                        None => {
+                            unsupported += 1;
+                            all.push(None);
+                            continue;
+                        }
+                    }
                 }
                 4 => {
                     let mut faces = Vec::new();
@@ -277,15 +313,15 @@ pub fn read(path: &Path) -> Result<Model, Error> {
                         let (mut r, mut ou, mut ov, mut cu, mut cvv, mut kuc, mut kvc) = (0, 0, 0, 0, 0, 0, 0);
                         let (mut ku, mut kv, mut cv): (*const f64, *const f64, *const f64) = (std::ptr::null(), std::ptr::null(), std::ptr::null());
                         on3dm_brep_face_surface(h, i, f, &mut r, &mut ou, &mut ov, &mut cu, &mut cvv, &mut kuc, &mut kvc, &mut ku, &mut kv, &mut cv);
-                        let surface = read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv);
+                        let Some(surface) = read_surface(r, ou, ov, cu, cvv, kuc, kvc, ku, kv, cv) else { continue };
                         let mut loops = Vec::new();
                         let mut outer_first: Vec<(bool, Vec<[f64; 2]>)> = Vec::new();
                         for l in 0..on3dm_brep_face_loop_count(h, i, f) {
                             let (mut is_outer, mut count) = (0, 0);
                             let mut uv: *const f64 = std::ptr::null();
                             on3dm_brep_face_loop(h, i, f, l, &mut is_outer, &mut count, &mut uv);
-                            let s = std::slice::from_raw_parts(uv, count as usize * 2);
-                            let pts: Vec<[f64; 2]> = (0..count as usize).map(|k| [s[k * 2], s[k * 2 + 1]]).collect();
+                            let s = shim_slice(uv, usize::try_from(count).unwrap_or(0).saturating_mul(2));
+                            let pts: Vec<[f64; 2]> = s.as_chunks::<2>().0.to_vec();
                             outer_first.push((is_outer != 0, pts));
                         }
                         outer_first.sort_by_key(|(o, _)| !*o);
@@ -303,12 +339,17 @@ pub fn read(path: &Path) -> Result<Model, Error> {
                     let mut verts: *const f64 = std::ptr::null();
                     let mut tris: *const c_int = std::ptr::null();
                     on3dm_object_mesh(h, i, &mut vc, &mut tc, &mut verts, &mut tris);
-                    let vs = std::slice::from_raw_parts(verts, vc as usize * 3);
-                    let ts = std::slice::from_raw_parts(tris, tc as usize * 3);
-                    Geometry::Mesh {
-                        vertices: (0..vc as usize).map(|k| [vs[k * 3], vs[k * 3 + 1], vs[k * 3 + 2]]).collect(),
-                        triangles: (0..tc as usize).map(|k| [ts[k * 3] as u32, ts[k * 3 + 1] as u32, ts[k * 3 + 2] as u32]).collect(),
+                    let vs = shim_slice(verts, usize::try_from(vc).unwrap_or(0).saturating_mul(3));
+                    let ts = shim_slice(tris, usize::try_from(tc).unwrap_or(0).saturating_mul(3));
+                    // a triangle must name vertices that exist
+                    let nv = vs.len() / 3;
+                    let triangles: Vec<[u32; 3]> = ts.as_chunks::<3>().0.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+                    if triangles.iter().flatten().any(|&i| i as usize >= nv) {
+                        unsupported += 1;
+                        all.push(None);
+                        continue;
                     }
+                    Geometry::Mesh { vertices: vs.as_chunks::<3>().0.to_vec(), triangles }
                 }
                 _ => {
                     unsupported += 1;

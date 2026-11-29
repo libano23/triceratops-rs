@@ -254,6 +254,7 @@ cannot be read (SKP, SAT, DGN, E57, binary FBX, ...) give a message naming an al
 | `crates/geom` (`tri-geom`) | NURBS kernel: curves, surfaces, trimmed faces and B-reps, meshes, exact Booleans (`brep_boolean_exact.rs`), surface projection and region splitting (`surface_ops.rs`) |
 | `crates/doc` (`tri-doc`) | Document model, layers, undo, history, the native format, and the import/export registry in `formats/` |
 | `crates/app` (`triceratops`) | The application: wgpu renderer, egui interface, docking, themes, the command system and every command |
+| `crates/kernel` (`tri-kernel`) | The exact solid kernel (solidcore): exact solids, Booleans, conversion to and from B-reps |
 | `crates/on3dm` | Rust bindings to the vendored openNURBS library for `.3dm` files |
 
 `docs/FEATURES.md` describes the implemented features command by command.
