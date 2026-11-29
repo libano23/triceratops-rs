@@ -3303,3 +3303,26 @@ mod boolean_fuzz {
         assert!(fails.len() <= 3, "{} failures:\n{}", fails.len(), fails.join("\n"));
     }
 }
+
+/// test_models/boolean.3dm: two overlapping prisms of different heights. The low one cut out of the
+/// tall one used to give a wall whose triangles covered what the trim had cut away.
+#[test]
+fn tall_prism_minus_low_prism_has_the_right_volume() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
+    let (state, _, _) = tri_doc::io3dm::load(&path).unwrap();
+    let mut solids: Vec<Geometry> = state.objects.values().filter(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.geometry.clone()).collect();
+    solids.sort_by(|a, b| a.bounding_box().max.z.partial_cmp(&b.bounding_box().max.z).unwrap());
+    let vol = |g: &Geometry| -> f64 {
+        let Geometry::Brep(b) = g else { panic!("not a polysurface") };
+        let m = b.tessellate(8, 8);
+        (0..m.triangle_count()).map(|k| { let (p, q, r) = m.triangle(k); p.dot(q.cross(r)) / 6.0 }).sum()
+    };
+    let (low, tall) = (&solids[0], &solids[1]);
+    let (vl, vt) = (vol(low), vol(tall));
+    // the footprints overlap in x -4.856..2.270, y 2.943..10.899, up to the low prism's height
+    let common = 7.126_003 * 7.955_999 * 15.215_634;
+    let r = super::misc4::boolean_geometry_checked(tall, low, tri_geom::mesh_csg::BooleanOp::Difference).expect("tall minus low");
+    assert!((vol(&r) - (vt - common)).abs() < 0.5, "{} vs {}", vol(&r), vt - common);
+    let r = super::misc4::boolean_geometry_checked(low, tall, tri_geom::mesh_csg::BooleanOp::Difference).expect("low minus tall");
+    assert!((vol(&r) - (vl - common)).abs() < 0.5, "{} vs {}", vol(&r), vl - common);
+}

@@ -12,6 +12,9 @@ before tagging a release, rename "Unreleased" to the version and date (see
 * Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
   axis): intersection curves that stopped short of the face edge left the result open. Failures in
   a 40-case sweep went from 9 to 3.
+* Trimmed curved faces (the wall of a prism with a notch cut into it) were tessellated with
+  triangles over the cut-away part, so the Boolean result looked deformed and its volume was off.
+  Triangles also no longer straddle a crease of the surface.
 * A selection menu's hovered candidate is highlighted in the viewport (the scene was not redrawn
   when only the hover changed).
 * Command previews show through shaded objects (they were hidden in the Perspective view).
