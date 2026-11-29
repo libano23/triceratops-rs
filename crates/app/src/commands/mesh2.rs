@@ -237,7 +237,7 @@ pub fn extract_mesh_faces_pick() -> SeqCmd {
         let Some(Geometry::Mesh(m)) = ctx.doc.get(*id).map(|o| o.geometry.clone()) else { return Step::Cancelled };
         let (ti, _) = (0..m.triangle_count())
             .map(|t| { let (x, y, z) = m.triangle(t); (t, ((x + y + z) / 3.0 - *p).length()) })
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or((0, 0.0));
         let mut keep = Mesh::new();
         keep.vertices = m.vertices.clone();
@@ -363,7 +363,7 @@ pub fn stitch() -> SeqCmd {
         let q = a[1].point();
         let Some(Geometry::Mesh(m)) = ctx.doc.get(*id).map(|o| o.geometry.clone()) else { return Step::Cancelled };
         let mut w = weld(&m, 1e-9);
-        let near = |pt: DVec3, verts: &Vec<DVec3>| verts.iter().enumerate().min_by(|x, y| (*x.1 - pt).length().partial_cmp(&(*y.1 - pt).length()).unwrap()).map(|x| x.0);
+        let near = |pt: DVec3, verts: &Vec<DVec3>| verts.iter().enumerate().min_by(|x, y| (*x.1 - pt).length().total_cmp(&(*y.1 - pt).length())).map(|x| x.0);
         let (Some(i), Some(j)) = (near(*p, &w.vertices), near(q, &w.vertices)) else { return Step::Cancelled };
         let mid = (w.vertices[i] + w.vertices[j]) * 0.5;
         w.vertices[i] = mid;
@@ -596,7 +596,7 @@ pub fn collapse_by(kind: &'static str) -> SeqCmd {
                         _ => e.iter().cloned().fold(f64::INFINITY, f64::min) < v,
                     };
                     if hit {
-                        let k = (0..3).min_by(|x, y| e[*x].partial_cmp(&e[*y]).unwrap()).unwrap();
+                        let k = (0..3).min_by(|x, y| e[*x].total_cmp(&e[*y])).unwrap();
                         let pts = [p, q, s];
                         target = Some((pts[k] + pts[(k + 1) % 3]) * 0.5);
                         break;

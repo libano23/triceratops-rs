@@ -49,7 +49,7 @@ fn invert(mut m: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     let n = m.len();
     let mut inv: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
     for col in 0..n {
-        let piv = (col..n).max_by(|a, b| m[*a][col].abs().partial_cmp(&m[*b][col].abs()).unwrap()).unwrap();
+        let piv = (col..n).max_by(|a, b| m[*a][col].abs().total_cmp(&m[*b][col].abs())).unwrap();
         m.swap(col, piv);
         inv.swap(col, piv);
         let d = m[col][col];

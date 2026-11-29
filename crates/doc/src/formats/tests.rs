@@ -627,3 +627,20 @@ fn mesh_importers_read_the_unit_the_file_declares() {
         assert!((back.objects().next().unwrap().geometry.bounding_box().max.x - 1.0).abs() < 1e-6, "{name} back in inches");
     }
 }
+
+#[test]
+fn damaged_zip_archives_do_not_panic() {
+    let good = zip_write(&[("a.txt".to_string(), b"hello world".to_vec())]);
+    assert_eq!(zip_read(&good).unwrap()[0].1, b"hello world");
+    // every truncation, and a name length that points far past the end
+    for n in 0..good.len() {
+        let _ = zip_read(&good[..n]);
+    }
+    let mut bad = good.clone();
+    for i in 0..bad.len().saturating_sub(1) {
+        let keep = bad[i];
+        bad[i] = 0xff;
+        let _ = zip_read(&bad);
+        bad[i] = keep;
+    }
+}

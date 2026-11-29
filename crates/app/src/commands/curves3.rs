@@ -248,7 +248,7 @@ pub fn csec() -> SeqCmd {
             ctx.log("The section line must cross at least two profiles.");
             return Step::Cancelled;
         }
-        pts.sort_by(|x, y| (*x - p).dot(q - p).partial_cmp(&(*y - p).dot(q - p)).unwrap());
+        pts.sort_by(|x, y| (*x - p).dot(q - p).total_cmp(&(*y - p).dot(q - p)));
         match NurbsCurve::interpolate(&pts, 3.min(pts.len() - 1)) {
             Ok(c) => add_all(ctx, "CSec", vec![Geometry::Curve(c)]),
             Err(_) => Step::Cancelled,
@@ -518,7 +518,7 @@ pub fn move_crv() -> SeqCmd {
             return Step::Cancelled;
         }
         let n = c.control_points.len();
-        let (si, _) = (0..n - 1).map(|i| { let (x, y) = (c.control_points[i], c.control_points[i + 1]); let ab = y - x; let t = ((*p - x).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0); (i, (x + ab * t - *p).length()) }).min_by(|x, y| x.1.partial_cmp(&y.1).unwrap()).unwrap();
+        let (si, _) = (0..n - 1).map(|i| { let (x, y) = (c.control_points[i], c.control_points[i + 1]); let ab = y - x; let t = ((*p - x).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0); (i, (x + ab * t - *p).length()) }).min_by(|x, y| x.1.total_cmp(&y.1)).unwrap();
         let d = a[2].point() - a[1].point();
         c.control_points[si] += d;
         c.control_points[si + 1] += d;
@@ -1073,7 +1073,7 @@ pub fn fixed_length_edit() -> SeqCmd {
         let Ans::Pick(id, p) = &a[0] else { return Step::Cancelled };
         let Some(mut c) = curve_of(ctx.doc, *id) else { return Step::Cancelled };
         let len0 = c.length();
-        let (i, _) = c.control_points.iter().enumerate().min_by(|x, y| (*x.1 - *p).length().partial_cmp(&(*y.1 - *p).length()).unwrap()).unwrap();
+        let (i, _) = c.control_points.iter().enumerate().min_by(|x, y| (*x.1 - *p).length().total_cmp(&(*y.1 - *p).length())).unwrap();
         c.control_points[i] = a[1].point();
         let len1 = c.length().max(1e-12);
         let start = c.start_point();

@@ -180,8 +180,8 @@ pub fn import_ply(doc: &mut Document, path: &Path) -> Result<usize> {
             _ => {}
         }
     }
-    let mut vertices: Vec<DVec3> = Vec::with_capacity(nv);
-    let mut faces: Vec<Vec<usize>> = Vec::with_capacity(nf);
+    let mut vertices: Vec<DVec3> = Vec::with_capacity(nv.min(1 << 20));
+    let mut faces: Vec<Vec<usize>> = Vec::with_capacity(nf.min(1 << 20));
     let (ix, iy, iz) = (vprops.iter().position(|p| p.1 == "x"), vprops.iter().position(|p| p.1 == "y"), vprops.iter().position(|p| p.1 == "z"));
     if format.starts_with("ascii") {
         let text = String::from_utf8_lossy(&bytes[body_start..]);
@@ -274,14 +274,14 @@ pub fn import_off(doc: &mut Document, path: &Path) -> Result<usize> {
     let first = lines.next().unwrap_or("");
     let counts = if first.starts_with("OFF") { parse_ints(lines.next().unwrap_or("")) } else { parse_ints(first) };
     let (nv, nf) = (counts.first().copied().unwrap_or(0) as usize, counts.get(1).copied().unwrap_or(0) as usize);
-    let mut vertices = Vec::with_capacity(nv);
+    let mut vertices = Vec::with_capacity(nv.min(1 << 20));
     for _ in 0..nv {
         let f = parse_floats(lines.next().unwrap_or(""));
         if f.len() >= 3 {
             vertices.push(DVec3::new(f[0], f[1], f[2]));
         }
     }
-    let mut faces = Vec::with_capacity(nf);
+    let mut faces = Vec::with_capacity(nf.min(1 << 20));
     for _ in 0..nf {
         let v = parse_ints(lines.next().unwrap_or(""));
         if let Some(&n) = v.first() {
@@ -1043,7 +1043,7 @@ pub fn import_x(doc: &mut Document, path: &Path) -> Result<usize> {
             continue;
         }
         let nv = nums[0] as usize;
-        let mut vertices = Vec::with_capacity(nv);
+        let mut vertices = Vec::with_capacity(nv.min(1 << 20));
         let mut p = 1;
         for _ in 0..nv {
             if p + 3 > nums.len() {
@@ -1054,7 +1054,7 @@ pub fn import_x(doc: &mut Document, path: &Path) -> Result<usize> {
         }
         let nf = nums.get(p).copied().unwrap_or(0.0) as usize;
         p += 1;
-        let mut faces = Vec::with_capacity(nf);
+        let mut faces = Vec::with_capacity(nf.min(1 << 20));
         for _ in 0..nf {
             let Some(&n) = nums.get(p) else { break };
             let n = n as usize;

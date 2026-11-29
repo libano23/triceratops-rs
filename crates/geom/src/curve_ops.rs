@@ -144,7 +144,7 @@ impl NurbsCurve {
     pub fn split_at_many(&self, params: &[f64]) -> Vec<NurbsCurve> {
         let (t0, t1) = self.domain();
         let mut ps: Vec<f64> = params.iter().copied().filter(|t| *t > t0 + 1e-9 && *t < t1 - 1e-9).collect();
-        ps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ps.sort_by(|a, b| a.total_cmp(b));
         ps.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         let mut pieces = Vec::new();
         let mut rest = self.clone();
@@ -492,7 +492,7 @@ pub fn connect_curves(a: &NurbsCurve, b: &NurbsCurve, pa: DVec3, pb: DVec3, tol:
     let ea = a.extend_by(true, a.length() * 2.0).unwrap_or(a.clone()).extend_by(false, a.length() * 2.0).unwrap_or(a.clone());
     let eb = b.extend_by(true, b.length() * 2.0).unwrap_or(b.clone()).extend_by(false, b.length() * 2.0).unwrap_or(b.clone());
     let xs = curve_curve_intersections(&ea, &eb, tol * 10.0);
-    let Some(x) = xs.iter().min_by(|p, q| ((p.point - pa).length() + (p.point - pb).length()).partial_cmp(&((q.point - pa).length() + (q.point - pb).length())).unwrap()) else {
+    let Some(x) = xs.iter().min_by(|p, q| ((p.point - pa).length() + (p.point - pb).length()).total_cmp(&((q.point - pa).length() + (q.point - pb).length()))) else {
         return Err(GeomError::Degenerate("the curves do not intersect".into()));
     };
     let ka = keep_side(&ea, x.ta, pa)?;
@@ -506,7 +506,7 @@ pub fn chamfer_curves(a: &NurbsCurve, b: &NurbsCurve, d1: f64, d2: f64, pa: DVec
     let ea = a.extend_by(true, a.length() * 2.0).unwrap_or(a.clone()).extend_by(false, a.length() * 2.0).unwrap_or(a.clone());
     let eb = b.extend_by(true, b.length() * 2.0).unwrap_or(b.clone()).extend_by(false, b.length() * 2.0).unwrap_or(b.clone());
     let xs = curve_curve_intersections(&ea, &eb, tol * 10.0);
-    let Some(x) = xs.iter().min_by(|p, q| ((p.point - pa).length() + (p.point - pb).length()).partial_cmp(&((q.point - pa).length() + (q.point - pb).length())).unwrap()) else {
+    let Some(x) = xs.iter().min_by(|p, q| ((p.point - pa).length() + (p.point - pb).length()).total_cmp(&((q.point - pa).length() + (q.point - pb).length()))) else {
         return Err(GeomError::Degenerate("the curves do not intersect".into()));
     };
     let corner = x.point;

@@ -104,7 +104,7 @@ pub fn face_lines(f: &tri_geom::Face, tol: f64, edges: &mut Vec<DVec3>, isos: &m
                     }
                 }
             }
-            out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            out.sort_by(|a, b| a.total_cmp(b));
             out
         };
         for u in params(&s.knots_u, s.degree_u, u0, u1) {

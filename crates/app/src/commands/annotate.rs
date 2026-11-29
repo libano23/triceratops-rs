@@ -278,7 +278,7 @@ pub fn hatch_lines(loops: &[Vec<DVec2>], angle_deg: f64, spacing: f64) -> Vec<(D
                 }
             }
         }
-        ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ts.sort_by(|a, b| a.total_cmp(b));
         for w in ts.chunks(2) {
             if w.len() == 2 {
                 let mid = nrm * k + dir * ((w[0] + w[1]) * 0.5);

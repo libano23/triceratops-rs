@@ -991,7 +991,7 @@ fn batch6_pull_distribute_merge_filletsrf() {
     h.start("Distribute");
     h.objects(ids);
     let mut xs: Vec<f64> = h.doc.objects().filter_map(|o| if let Geometry::Point(p) = o.geometry { Some(p.x) } else { None }).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.sort_by(|a, b| a.total_cmp(b));
     assert!((xs[1] - 5.0).abs() < 1e-9, "{xs:?}");
     // MergeAllCoplanarFaces: a box split in two along x then joined back has 2 coplanar top faces -> merged to 6 faces
     let mut h = Harness::new();
@@ -1708,7 +1708,7 @@ fn shell_and_wirecut_give_polysurfaces() {
     let parts: Vec<_> = h.doc.objects().filter(|o| o.id != lid).collect();
     assert_eq!(parts.len(), 2, "two parts");
     let mut vols: Vec<f64> = parts.iter().map(|o| { assert!(matches!(&o.geometry, Geometry::Brep(b) if b.closed), "{}", o.geometry.type_name()); Document::volume_of(&o.geometry).unwrap().0 }).collect();
-    vols.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    vols.sort_by(|a, b| a.total_cmp(b));
     assert!((vols[0] - 350.0).abs() < 1.0 && (vols[1] - 650.0).abs() < 1.0, "volumes {vols:?}");
 }
 
@@ -1780,7 +1780,7 @@ fn wirecut_open_surface_and_direction_options() {
     let parts: Vec<_> = h.doc.objects().filter(|o| o.id != lid).collect();
     assert_eq!(parts.len(), 2, "two surfaces");
     let mut ys: Vec<(f64, f64)> = parts.iter().map(|o| { let bb = o.geometry.bounding_box(); (bb.min.y, bb.max.y) }).collect();
-    ys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    ys.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert!(ys[0].1 < 10.0 + 1e-3 && ys[1].0 > 10.0 - 1e-3, "pieces split at y=10: {ys:?}");
     // a box cut with Direction=View (looking down -Z the result is the same as CPlaneNormal)
     let mut h = Harness::new();
@@ -1810,7 +1810,7 @@ fn wirecut_open_surface_and_direction_options() {
     assert!(parts.len() == 2 || parts.len() == 1, "parts {}", parts.len());
     if parts.len() == 2 {
         let mut vols: Vec<f64> = parts.iter().map(|o| Document::volume_of(&o.geometry).unwrap().0).collect();
-        vols.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        vols.sort_by(|a, b| a.total_cmp(b));
         assert!((vols[0] + vols[1] - 1000.0).abs() < 2.0, "volumes {vols:?}");
     }
 }
@@ -2917,7 +2917,7 @@ fn wirecut_box_with_vertical_wire(h: &mut Harness) -> (tri_doc::ObjectId, tri_do
 
 fn volumes_of_pieces(h: &Harness, wire: tri_doc::ObjectId) -> Vec<f64> {
     let mut v: Vec<f64> = h.doc.objects().filter(|o| o.id != wire && matches!(o.geometry, Geometry::Brep(_))).filter_map(|o| Document::volume_of(&o.geometry).map(|v| v.0)).collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v.sort_by(|a, b| a.total_cmp(b));
     v
 }
 
@@ -3311,7 +3311,7 @@ fn tall_prism_minus_low_prism_has_the_right_volume() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
     let (state, _, _) = tri_doc::io3dm::load(&path).unwrap();
     let mut solids: Vec<Geometry> = state.objects.values().filter(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.geometry.clone()).collect();
-    solids.sort_by(|a, b| a.bounding_box().max.z.partial_cmp(&b.bounding_box().max.z).unwrap());
+    solids.sort_by(|a, b| a.bounding_box().max.z.total_cmp(&b.bounding_box().max.z));
     let vol = |g: &Geometry| -> f64 {
         let Geometry::Brep(b) = g else { panic!("not a polysurface") };
         let m = b.tessellate(8, 8);

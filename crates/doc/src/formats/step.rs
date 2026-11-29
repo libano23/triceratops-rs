@@ -629,7 +629,7 @@ impl Reader {
         // outer loop first
         if loops_uv.len() > 1 {
             let area = |l: &Vec<DVec2>| l.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>().abs();
-            let (imax, _) = loops_uv.iter().enumerate().max_by(|a, b| area(a.1).partial_cmp(&area(b.1)).unwrap()).unwrap();
+            let (imax, _) = loops_uv.iter().enumerate().max_by(|a, b| area(a.1).total_cmp(&area(b.1))).unwrap();
             loops_uv.swap(0, imax);
         }
         // the outer loop runs counter-clockwise in (u, v) and holes clockwise, whatever order the

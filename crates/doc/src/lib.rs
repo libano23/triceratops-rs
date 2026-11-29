@@ -366,6 +366,80 @@ struct UndoRecord {
     selection: BTreeSet<ObjectId>,
 }
 
+/// The undo stack keeps whole copies of the state; it is trimmed to this many bytes (estimated).
+const UNDO_BYTES: usize = 1 << 30;
+
+impl Geometry {
+    /// Rough size in memory, for the undo budget (not an exact count).
+    pub fn approx_bytes(&self) -> usize {
+        let curve = |c: &NurbsCurve| (c.control_points.len() * 24) + (c.weights.len() + c.knots.len()) * 8;
+        let surface = |s: &NurbsSurface| (s.control_points.len() * 24) + (s.weights.len() + s.knots_u.len() + s.knots_v.len()) * 8;
+        64 + match self {
+            Geometry::Point(_) | Geometry::Instance { .. } => 0,
+            Geometry::Curve(c) => curve(c),
+            Geometry::Surface(s) => surface(s),
+            Geometry::Brep(b) => b.faces.iter().map(|f| surface(&f.surface) + f.loops.iter().map(|l| l.len() * 16).sum::<usize>()).sum::<usize>() + if b.exact.is_some() { b.faces.len() * 4096 } else { 0 },
+            Geometry::Mesh(m) => (m.vertices.len() + m.normals.len()) * 24 + m.indices.len() * 4,
+        }
+    }
+}
+
+impl Geometry {
+    /// Whether the counts and indices inside the geometry agree, so that evaluating it cannot
+    /// index out of range (a file can say anything).
+    pub fn is_consistent(&self) -> bool {
+        let finite = |p: &DVec3| p.is_finite();
+        let curve = |c: &NurbsCurve| {
+            let n = c.control_points.len();
+            n >= 1 && c.weights.len() == n && c.knots.len() == n + c.degree + 1 && c.degree >= 1 && c.control_points.iter().all(finite) && c.weights.iter().chain(&c.knots).all(|x| x.is_finite())
+        };
+        let surface = |s: &NurbsSurface| {
+            let n = s.control_points.len();
+            s.count_u >= 2 && s.count_v >= 2 && s.count_u.checked_mul(s.count_v) == Some(n) && s.weights.len() == n && s.degree_u >= 1 && s.degree_v >= 1
+                && s.knots_u.len() == s.count_u + s.degree_u + 1 && s.knots_v.len() == s.count_v + s.degree_v + 1
+                && s.control_points.iter().all(finite) && s.weights.iter().chain(&s.knots_u).chain(&s.knots_v).all(|x| x.is_finite())
+        };
+        match self {
+            Geometry::Point(p) => finite(p),
+            Geometry::Curve(c) => curve(c),
+            Geometry::Surface(s) => surface(s),
+            Geometry::Brep(b) => b.faces.iter().all(|f| surface(&f.surface) && f.loops.iter().flatten().all(|p| p.is_finite())),
+            Geometry::Mesh(m) => {
+                m.indices.len() % 3 == 0 && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()) && (m.normals.is_empty() || m.normals.len() == m.vertices.len()) && m.vertices.iter().all(finite)
+            }
+            Geometry::Instance { xf, .. } => xf.is_finite(),
+        }
+    }
+}
+
+impl State {
+    /// Put right what a damaged or hostile file can get wrong: no layers, a current layer or
+    /// object layers that do not exist.
+    pub fn sanitize(&mut self) {
+        if self.layers.is_empty() {
+            self.layers.push(Layer::new("Default", DEFAULT_LAYER_COLORS[0]));
+        }
+        if self.current_layer >= self.layers.len() {
+            self.current_layer = 0;
+        }
+        let n = self.layers.len();
+        for o in self.objects.values_mut() {
+            if o.attributes.layer >= n {
+                o.attributes.layer = 0;
+            }
+        }
+    }
+
+    /// The first object whose geometry is inconsistent, if any.
+    pub fn first_inconsistent(&self) -> Option<ObjectId> {
+        self.objects.iter().find(|(_, o)| !o.geometry.is_consistent()).map(|(id, _)| *id)
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        self.objects.values().map(|o| o.geometry.approx_bytes() + 256).sum::<usize>() + self.blocks.iter().map(|b| b.objects.iter().map(|(g, _)| g.approx_bytes()).sum::<usize>()).sum::<usize>()
+    }
+}
+
 /// A light object: id, kind, position, direction, colour, intensity, on.
 pub type LightInfo = (ObjectId, String, DVec3, DVec3, [f32; 3], f32, bool);
 
@@ -560,48 +634,40 @@ impl Document {
             .collect()
     }
 
-    /// Bounding box of an object, resolving block instances.
+    /// Bounding box of an object, resolving block instances (nested ones too).
     pub fn object_bbox(&self, o: &Object) -> BoundingBox {
         match &o.geometry {
-            Geometry::Instance { block, xf } => match self.state.blocks.get(*block) {
-                Some(def) => {
-                    let mut bb = BoundingBox::EMPTY;
-                    for (g, _) in &def.objects {
-                        let mut g2 = g.clone();
-                        g2.transform(xf);
-                        bb = bb.union(&g2.bounding_box());
-                    }
-                    bb
-                }
-                None => BoundingBox::EMPTY,
-            },
+            g @ Geometry::Instance { .. } => self.instance_geometry(g).iter().fold(BoundingBox::EMPTY, |bb, (g, _)| bb.union(&g.bounding_box())),
             g => g.bounding_box(),
         }
     }
 
     /// Geometry of a block instance, instantiated in world coordinates.
     pub fn instance_geometry(&self, g: &Geometry) -> Vec<(Geometry, Attributes)> {
-        match g {
-            Geometry::Instance { block, xf } => match self.state.blocks.get(*block) {
-                Some(def) => def
-                    .objects
-                    .iter()
-                    .flat_map(|(g, a)| {
-                        if matches!(g, Geometry::Instance { .. }) {
-                            let mut g2 = g.clone();
-                            g2.transform(xf);
-                            self.instance_geometry(&g2)
-                        } else {
-                            let mut g2 = g.clone();
-                            g2.transform(xf);
-                            vec![(g2, a.clone())]
-                        }
-                    })
-                    .collect(),
-                None => Vec::new(),
-            },
-            _ => Vec::new(),
+        self.instance_geometry_at(g, 0)
+    }
+
+    /// Nesting deeper than this is a block that contains itself (a damaged or hostile file).
+    const MAX_BLOCK_DEPTH: usize = 16;
+
+    fn instance_geometry_at(&self, g: &Geometry, depth: usize) -> Vec<(Geometry, Attributes)> {
+        let Geometry::Instance { block, xf } = g else { return Vec::new() };
+        if depth >= Self::MAX_BLOCK_DEPTH {
+            return Vec::new();
         }
+        let Some(def) = self.state.blocks.get(*block) else { return Vec::new() };
+        def.objects
+            .iter()
+            .flat_map(|(g, a)| {
+                let mut g2 = g.clone();
+                g2.transform(xf);
+                if matches!(g2, Geometry::Instance { .. }) {
+                    self.instance_geometry_at(&g2, depth + 1)
+                } else {
+                    vec![(g2, a.clone())]
+                }
+            })
+            .collect()
     }
 
     pub fn find_block(&self, name: &str) -> Option<usize> {
@@ -776,7 +842,9 @@ impl Document {
             state: self.state.clone(),
             selection: self.selection.clone(),
         });
-        if self.undo_stack.len() > 200 {
+        // 200 steps at most, and no more than the byte budget: a heavy model keeps fewer
+        let each = self.state.approx_bytes().max(1);
+        while self.undo_stack.len() > 200 || (self.undo_stack.len() > 1 && self.undo_stack.len() * each > UNDO_BYTES) {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
@@ -851,7 +919,8 @@ impl Document {
     }
 
     /// Replace the whole document (used when opening a file).
-    pub fn load_state(&mut self, state: State, settings: Settings, path: Option<PathBuf>) {
+    pub fn load_state(&mut self, mut state: State, settings: Settings, path: Option<PathBuf>) {
+        state.sanitize();
         self.next_id = state.objects.keys().max().map_or(1, |m| m + 1);
         self.state = state;
         self.settings = settings;
@@ -938,5 +1007,41 @@ mod tests {
         assert!(d.delete_layer(l));
         assert_eq!(d.get(id).unwrap().attributes.layer, 0);
         assert_eq!(d.current_layer(), 0);
+    }
+
+    #[test]
+    fn damaged_state_is_put_right_and_hostile_geometry_is_found() {
+        let mut d = Document::new();
+        let id = d.add(Geometry::Point(DVec3::ONE));
+        let mut st = d.state.clone();
+        st.current_layer = 9;
+        st.objects.get_mut(&id).unwrap().attributes.layer = 7;
+        st.sanitize();
+        assert_eq!((st.current_layer, st.objects[&id].attributes.layer), (0, 0));
+        // a mesh whose triangle points past its vertices
+        st.objects.get_mut(&id).unwrap().geometry = Geometry::Mesh(tri_geom::Mesh { vertices: vec![DVec3::ZERO], normals: vec![], indices: vec![0, 1, 2] });
+        assert_eq!(st.first_inconsistent(), Some(id));
+    }
+
+    #[test]
+    fn a_block_that_contains_itself_does_not_recurse_forever() {
+        let mut d = Document::new();
+        let b = d.add_block(BlockDef { name: "loop".into(), base: DVec3::ZERO, objects: vec![(Geometry::Point(DVec3::ONE), Attributes::default()), (Geometry::Instance { block: 0, xf: DAffine3::IDENTITY }, Attributes::default())] });
+        let inst = Geometry::Instance { block: b, xf: DAffine3::IDENTITY };
+        assert!(!d.instance_geometry(&inst).is_empty());
+        let id = d.add(inst);
+        assert!(!d.object_bbox(d.get(id).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn undo_is_limited_by_size_too() {
+        let mut d = Document::new();
+        // about 100 MB of mesh per snapshot: the 1 GiB budget keeps a handful, not 200
+        let big = tri_geom::Mesh { vertices: vec![DVec3::ZERO; 2_000_000], normals: vec![DVec3::ZERO; 2_000_000], indices: vec![] };
+        d.add(Geometry::Mesh(big));
+        for _ in 0..40 {
+            d.begin_undo("step");
+        }
+        assert!(d.undo_stack.len() < 20, "{} snapshots kept", d.undo_stack.len());
     }
 }

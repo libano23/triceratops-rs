@@ -374,7 +374,7 @@ impl Command for CurveUtilCmd {
                 let t = c.closest_parameter(p);
                 let deg = c.degree;
                 let interior: Vec<f64> = c.knots[deg + 1..c.knots.len() - deg - 1].to_vec();
-                let Some(k) = interior.iter().min_by(|a, b| (*a - t).abs().partial_cmp(&(*b - t).abs()).unwrap()).copied() else {
+                let Some(k) = interior.iter().min_by(|a, b| (*a - t).abs().total_cmp(&(*b - t).abs())).copied() else {
                     ctx.log("The curve has no interior knots.");
                     return Step::Cancelled;
                 };
@@ -413,7 +413,7 @@ impl Command for CurveUtilCmd {
                             let (u, v) = b.faces[fi].surface.closest_uv(p);
                             b.faces[fi].surface.point_at(u, v)
                         }
-                        Geometry::Mesh(m) => *m.vertices.iter().min_by(|a, b| (**a - p).length().partial_cmp(&(**b - p).length()).unwrap()).unwrap_or(&p),
+                        Geometry::Mesh(m) => *m.vertices.iter().min_by(|a, b| (**a - p).length().total_cmp(&(**b - p).length())).unwrap_or(&p),
                         _ => continue,
                     };
                     if best.is_none_or(|b| (q - p).length() < (b - p).length()) {

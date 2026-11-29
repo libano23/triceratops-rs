@@ -420,7 +420,7 @@ pub fn collapse_nearest_edge(m: &Mesh, p: DVec3) -> Mesh {
 /// Move the vertex nearest to `p` onto its nearest neighbour (CollapseMeshVertex).
 pub fn collapse_nearest_vertex(m: &Mesh, p: DVec3) -> Mesh {
     let w = welded(m);
-    let Some((vi, _)) = w.vertices.iter().enumerate().min_by(|a, b| (*a.1 - p).length().partial_cmp(&(*b.1 - p).length()).unwrap()) else { return w };
+    let Some((vi, _)) = w.vertices.iter().enumerate().min_by(|a, b| (*a.1 - p).length().total_cmp(&(*b.1 - p).length())) else { return w };
     let mut best: Option<(f64, u32)> = None;
     for t in w.indices.chunks(3) {
         if t.contains(&(vi as u32)) {

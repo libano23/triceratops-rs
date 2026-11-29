@@ -959,7 +959,7 @@ impl Command for ControlPointCmd {
                         }
                     }
                     _ => {
-                        let (i, _) = c.control_points.iter().enumerate().min_by(|a, b| (*a.1 - p).length().partial_cmp(&(*b.1 - p).length()).unwrap()).unwrap();
+                        let (i, _) = c.control_points.iter().enumerate().min_by(|a, b| (*a.1 - p).length().total_cmp(&(*b.1 - p).length())).unwrap();
                         ctx.mem_set("Weight.Id", id);
                         ctx.mem_set("Weight.Index", i);
                         Prompt::number("Weight").default_num(c.weights[i]).step()

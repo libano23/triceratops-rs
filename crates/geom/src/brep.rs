@@ -245,7 +245,7 @@ impl Face {
             let (lo, hi) = if axis == 0 { (u0, u1) } else { (v0, v1) };
             let mut creases: Vec<f64> = Vec::new();
             for &k in knots.iter() {
-                if k > lo + 1e-9 && k < hi - 1e-9 && !creases.iter().any(|c| (c - k).abs() < 1e-9) && knots.iter().filter(|x| (**x - k).abs() < 1e-9).count() >= degree.max(1) {
+                if k > lo + 1e-9 && k < hi - 1e-9 && !creases.iter().any(|c| (c - k).abs() < 1e-9) && degree == 1 {
                     creases.push(k);
                 }
             }
@@ -686,7 +686,7 @@ pub fn split_loop_by_path(poly: &[DVec2], path: &[DVec2]) -> Option<(Vec<DVec2>,
             }
         }
     }
-    crossings.sort_by(|x, y| (x.0, x.1).partial_cmp(&(y.0, y.1)).unwrap());
+    crossings.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     crossings.dedup_by(|x, y| x.0 == y.0 && (x.1 - y.1).abs() < 1e-9);
     if crossings.len() < 2 {
         return None;
@@ -906,7 +906,7 @@ impl Brep {
                         if std::env::var("TRICERATOPS_BOOL_DEBUG").is_ok() {
                             let dself = distance_to_polyline_skipping(s, edge, seg, 1);
                             let (a, bq) = (edge[seg], edge[seg + 1]);
-                            let twin = edge.windows(2).enumerate().filter(|(k, _)| (*k as i64 - seg as i64).abs() > 1).map(|(k, w)| (k, ((w[0] - bq).length() + (w[1] - a).length()).min((w[0] - a).length() + (w[1] - bq).length()))).min_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
+                            let twin = edge.windows(2).enumerate().filter(|(k, _)| (*k as i64 - seg as i64).abs() > 1).map(|(k, w)| (k, ((w[0] - bq).length() + (w[1] - a).length()).min((w[0] - a).length() + (w[1] - bq).length()))).min_by(|x, y| x.1.total_cmp(&y.1));
                             eprintln!("compute_closed: face {fi} edge {ei} seg {seg}/{} sample ({:.3},{:.3},{:.3}) unmatched, tol {:.4}, self-skip distance {:.5}; segment ({:.3},{:.3},{:.3})->({:.3},{:.3},{:.3}) len {:.4}; nearest twin segment {:?}", edge.len(), s.x, s.y, s.z, tol, dself, a.x, a.y, a.z, bq.x, bq.y, bq.z, (bq - a).length(), twin);
                             // neighbours of the segment in the loop
                             for k in seg.saturating_sub(2)..(seg + 3).min(edge.len() - 1) {

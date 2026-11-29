@@ -577,7 +577,7 @@ impl Command for ExtendSrfCmd {
                 let side = sides.iter().min_by(|a, b| {
                     let da = (a.1.point_at(a.1.closest_parameter(pick)) - pick).length();
                     let db = (b.1.point_at(b.1.closest_parameter(pick)) - pick).length();
-                    da.partial_cmp(&db).unwrap()
+                    da.total_cmp(&db)
                 }).map(|x| x.0).unwrap_or(0);
                 // extend row curves of the surface and loft them back
                 let rows: Vec<NurbsCurve> = match side {

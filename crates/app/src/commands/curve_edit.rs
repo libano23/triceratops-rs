@@ -90,7 +90,7 @@ impl Command for TrimCmd {
                     .min_by(|(_, a), (_, b)| {
                         let da = (a.point_at(a.closest_parameter(c.point_at(tp))) - p).length();
                         let db = (b.point_at(b.closest_parameter(c.point_at(tp))) - p).length();
-                        da.partial_cmp(&db).unwrap()
+                        da.total_cmp(&db)
                     })
                     .map(|(i, _)| i)
                     .unwrap_or(0);

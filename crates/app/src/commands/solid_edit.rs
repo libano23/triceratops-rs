@@ -293,7 +293,7 @@ fn edge_samples(face: &Face, pick: DVec3, n: usize) -> Option<(Vec<DVec3>, Vec<D
     let best = curves.into_iter().min_by(|a, b| {
         let da = (a.point_at(a.closest_parameter(pick)) - pick).length();
         let db = (b.point_at(b.closest_parameter(pick)) - pick).length();
-        da.partial_cmp(&db).unwrap()
+        da.total_cmp(&db)
     })?;
     let (t0, t1) = best.domain();
     let mut pts = Vec::with_capacity(n + 1);

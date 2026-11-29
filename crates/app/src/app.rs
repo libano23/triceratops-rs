@@ -3564,7 +3564,7 @@ impl App {
                     (Some(a), Some(b)) => self.guides.push((a, b)),
                     (Some(a), None) => {
                         // remove the guide nearest to the point
-                        if let Some((i, _)) = self.guides.iter().enumerate().map(|(i, (p, q))| { let d = (*q - *p).normalize_or(DVec3::X); (i, ((a - *p) - d * (a - *p).dot(d)).length()) }).min_by(|x, y| x.1.partial_cmp(&y.1).unwrap()) {
+                        if let Some((i, _)) = self.guides.iter().enumerate().map(|(i, (p, q))| { let d = (*q - *p).normalize_or(DVec3::X); (i, ((a - *p) - d * (a - *p).dot(d)).length()) }).min_by(|x, y| x.1.total_cmp(&y.1)) {
                             self.guides.remove(i);
                         }
                     }

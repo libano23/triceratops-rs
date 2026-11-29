@@ -75,6 +75,9 @@ pub fn load(path: &Path) -> Result<(State, Settings)> {
     if data.format != "triceratops" {
         bail!("not a triceratops document");
     }
+    if let Some(id) = data.state.first_inconsistent() {
+        bail!("damaged document: object {id} has inconsistent geometry");
+    }
     if data.version > FILE_VERSION {
         bail!("document version {} is newer than supported {}", data.version, FILE_VERSION);
     }
