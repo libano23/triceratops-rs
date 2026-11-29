@@ -13,11 +13,30 @@ pub fn dir() -> Option<PathBuf> {
     crate::app::options_path().and_then(|p| p.parent().map(|d| d.join("autosave")))
 }
 
-/// Autosave file of a model in `dir`: `<stem>.autosave.3dm`; a new model is
+/// Autosave file of a model in `dir`: `<stem>-<hash of the full path>.autosave.3dm`, so two models
+/// with one name in different folders keep separate autosaves; a new model is
 /// `Untitled-<process id>`, so two open windows never write the same file.
 pub fn path_in(dir: &Path, doc_path: Option<&Path>) -> PathBuf {
-    let stem = doc_path.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| format!("Untitled-{}", std::process::id()));
-    dir.join(format!("{stem}.autosave.3dm"))
+    let name = match doc_path {
+        Some(p) => {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            // FNV-1a: the same path always gives the same name
+            let hash = full.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            format!("{stem}-{:08x}", hash & 0xffff_ffff)
+        }
+        None => format!("Untitled-{}", std::process::id()),
+    };
+    dir.join(format!("{name}.autosave.3dm"))
+}
+
+/// The model's name in an autosave file name: without the suffix and the path hash.
+pub fn title_of(file_name: &str) -> String {
+    let stem = file_name.trim_end_matches(".autosave.3dm");
+    match stem.rsplit_once('-') {
+        Some((head, hash)) if hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => head.to_string(),
+        _ => stem.to_string(),
+    }
 }
 
 /// Autosave files in `dir` last written more than `older_than` before `now`, newest first.
@@ -140,7 +159,9 @@ mod tests {
     #[test]
     fn path_uses_the_file_stem() {
         let d = Path::new("/cfg/autosave");
-        assert_eq!(path_in(d, Some(Path::new("/x/plate.3dm"))), PathBuf::from("/cfg/autosave/plate.autosave.3dm"));
+        let name = path_in(d, Some(Path::new("/x/plate.3dm"))).file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("plate-") && name.ends_with(".autosave.3dm"), "{name}");
+        assert_ne!(path_in(d, Some(Path::new("/x/plate.3dm"))), path_in(d, Some(Path::new("/y/plate.3dm"))));
         // a new model is named after this process, so two open windows never share a file
         assert_eq!(path_in(d, None), PathBuf::from(format!("/cfg/autosave/Untitled-{}.autosave.3dm", std::process::id())));
     }

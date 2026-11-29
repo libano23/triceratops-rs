@@ -340,6 +340,24 @@ pub struct UpdateState {
 }
 
 /// Help › About.
+/// The file a save writes: `.3dm` or `.tri` as typed, `.3dm` for anything else (a model saved as
+/// `part.stl` would otherwise be a JSON file with an STL name).
+pub fn save_path(path: PathBuf) -> PathBuf {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("3dm") | Some(io::NATIVE_EXTENSION) => path,
+        _ => path.with_extension("3dm"),
+    }
+}
+
+/// Commands an assistant (MCP) may not run: they start programs, run scripts or read and write
+/// files, which turns a modelling request (or a prompt injected through object names and notes)
+/// into code or file access on the user's computer.
+pub fn assistant_denied(name: &str) -> bool {
+    const NAMES: &[&str] = &["Run", "RunPythonScript", "EditPythonScript", "LoadScript", "RunScript", "ReadCommandFile", "IncrementalSave", "WindowLayout", "SetWorkingFolder", "ExportRuiFile"];
+    name.starts_with("Save") || name.starts_with("Export") || NAMES.contains(&name)
+}
+
 pub fn about_text() -> String {
     format!("Triceratops {} — NURBS modelling in Rust.\nhttps://github.com/libano23/triceratops-rs", env!("CARGO_PKG_VERSION"))
 }
@@ -1632,6 +1650,10 @@ impl App {
             // the running job keeps its owner (an assistant's stays the assistant's)
             let msg = format!("{} is running — wait for it or press Esc to cancel it.", j.label);
             self.log.push(msg);
+            return;
+        }
+        if self.assistant_mode && assistant_denied(name) {
+            self.log.push(format!("{name} is not available to assistants: it runs programs or reads and writes files on this computer."));
             return;
         }
         // remember who started it, so an assistant never feeds input into the user's command
@@ -3768,7 +3790,8 @@ impl App {
         }
     }
 
-    pub fn open_path(&mut self, path: PathBuf) {
+    /// Open a model; false when it could not be read (the model on screen is then left as it was).
+    pub fn open_path(&mut self, path: PathBuf) -> bool {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if ext == "3dm" {
             match tri_doc::io3dm::load(&path) {
@@ -3780,22 +3803,28 @@ impl App {
                         self.log.push(format!("{skipped} objects of unsupported types were skipped."));
                     }
                     self.zoom_extents(false, true);
+                    return true;
                 }
                 Err(e) => self.log.push(format!("Open failed: {e:#}")),
             }
-            return;
+            return false;
         }
         if ext != io::NATIVE_EXTENSION {
-            self.doc = Document::new();
+            // import into a fresh document and keep the open one until that has worked
+            let previous = std::mem::replace(&mut self.doc, Document::new());
             match self.import_into(&path) {
                 Ok(n) => {
                     self.log.push(format!("Opened {} ({n} objects)", path.display()));
                     self.doc.modified = false;
                     self.zoom_extents(false, true);
+                    return true;
                 }
-                Err(e) => self.log.push(format!("Open failed: {e:#}")),
+                Err(e) => {
+                    self.doc = previous;
+                    self.log.push(format!("Open failed: {e:#}"));
+                }
             }
-            return;
+            return false;
         }
         match io::load(&path) {
             Ok((state, settings)) => {
@@ -3803,8 +3832,12 @@ impl App {
                 self.doc.load_state(state, settings, Some(path.clone()));
                 self.log.push(format!("Opened {} ({n} objects)", path.display()));
                 self.zoom_extents(false, true);
+                true
             }
-            Err(e) => self.log.push(format!("Open failed: {e:#}")),
+            Err(e) => {
+                self.log.push(format!("Open failed: {e:#}"));
+                false
+            }
         }
     }
 
@@ -3976,8 +4009,11 @@ impl App {
 
     /// Open a recovered autosave file as a new, unsaved model.
     pub fn open_recovered(&mut self, path: &std::path::Path) {
-        self.open_path(path.to_path_buf());
-        let stem = path.file_name().map(|n| n.to_string_lossy().trim_end_matches(".autosave.3dm").to_string()).unwrap_or_default();
+        // the autosave is the only copy: it is deleted only once it has been read
+        if !self.open_path(path.to_path_buf()) {
+            return;
+        }
+        let stem = path.file_name().map(|n| crate::autosave::title_of(&n.to_string_lossy())).unwrap_or_default();
         self.doc.path = None;
         self.doc.modified = true;
         let _ = std::fs::remove_file(path);
@@ -4049,7 +4085,7 @@ impl App {
                 p
             }
         };
-        let path = if path.extension().is_none() { path.with_extension("3dm") } else { path };
+        let path = save_path(path);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let result = if ext == "3dm" { tri_doc::io3dm::save(&self.doc, &path, false).map(|_| ()) } else { io::save(&self.doc, &path) };
         match result {
@@ -4735,7 +4771,7 @@ impl App {
             };
             p
         };
-        let path = if path.extension().is_none() { path.with_extension("3dm") } else { path };
+        let path = save_path(path);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let result = if ext == "3dm" { tri_doc::io3dm::save(&self.doc, &path, false).map(|_| ()) } else { io::save(&self.doc, &path) };
         match result {
@@ -5560,7 +5596,7 @@ mod tests {
         app.autosave_dir = Some(dir.clone());
         app.doc.path = Some(dir.join("plate.3dm"));
         app.doc.add(Geometry::Point(DVec3::ZERO));
-        let auto = dir.join("plate.autosave.3dm");
+        let auto = crate::autosave::path_in(&dir, Some(&dir.join("plate.3dm")));
         // not yet due
         app.tick_autosave(std::time::Instant::now());
         app.wait_autosave();
@@ -5595,7 +5631,7 @@ mod tests {
         app.find_recoverable();
         assert!(app.recovered.is_empty(), "too recent: another window may still be writing it");
         app.autosave_minutes = 1;
-        let file = dir.join("bracket.autosave.3dm");
+        let file = crate::autosave::path_in(&dir, Some(&dir.join("bracket.3dm")));
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
         app.find_recoverable();
@@ -5830,6 +5866,56 @@ mod tests {
         assert!(w.z > 1.0, "the cursor means a height: {w:?}");
         app.build_batches();
         assert!(app.overlay_batches[1].xray_lines.len() >= 2, "no ghost of the extrusion");
+    }
+
+    #[test]
+    fn assistants_cannot_run_programs_or_write_files() {
+        let mut app = app_with_rect();
+        app.assistant_mode = true;
+        for name in ["Run", "RunPythonScript", "Save", "SaveAs", "IncrementalSave", "ExportClippingDrawings", "LoadScript", "SetWorkingFolder"] {
+            app.start_command_typed(name, name);
+            assert!(!app.runner.is_active(), "{name} started");
+            assert!(app.log.last().is_some_and(|l| l.contains("not available to assistants")), "{name}: {:?}", app.log.last());
+        }
+        app.start_command_typed("Line", "Line");
+        assert!(app.runner.is_active(), "modelling commands still run");
+    }
+
+    #[test]
+    fn saving_keeps_a_model_format_extension() {
+        assert_eq!(save_path(PathBuf::from("a/part.stl")), PathBuf::from("a/part.3dm"));
+        assert_eq!(save_path(PathBuf::from("part")), PathBuf::from("part.3dm"));
+        assert_eq!(save_path(PathBuf::from("part.TRI")), PathBuf::from("part.TRI"));
+        assert_eq!(save_path(PathBuf::from("part.3dm")), PathBuf::from("part.3dm"));
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_model_and_the_recovery_file() {
+        let dir = std::env::temp_dir().join(format!("tri-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app_with_rect();
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        let bad = dir.join("broken.obj.stl");
+        std::fs::write(&bad, "not a model").unwrap();
+        assert!(!app.open_path(bad.clone()));
+        assert_eq!(app.doc.len(), 1, "the open model survives a failed import");
+        let auto = dir.join("lost-12345678.autosave.3dm");
+        std::fs::write(&auto, "not a 3dm").unwrap();
+        app.open_recovered(&auto);
+        assert!(auto.exists(), "an unreadable autosave is not deleted");
+        assert_eq!(app.doc.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_names_tell_models_apart() {
+        let d = std::path::Path::new("/tmp/auto");
+        let (a, b) = (std::env::temp_dir().join("one/part.3dm"), std::env::temp_dir().join("two/part.3dm"));
+        assert_ne!(crate::autosave::path_in(d, Some(&a)), crate::autosave::path_in(d, Some(&b)));
+        assert_eq!(crate::autosave::path_in(d, Some(&a)), crate::autosave::path_in(d, Some(&a)));
+        let name = crate::autosave::path_in(d, Some(&a)).file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(crate::autosave::title_of(&name), "part");
+        assert_eq!(crate::autosave::title_of("Untitled-123.autosave.3dm"), "Untitled-123");
     }
 
     #[test]

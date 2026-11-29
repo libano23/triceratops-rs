@@ -144,7 +144,9 @@ what it made), `locust_set_values` (move sliders, change a formula or a script b
 - A long operation (a big Boolean, a heavy Locust solve) answers when it ends and sends
   progress meanwhile; `cancel` stops it, and so does Esc in the window.
 - Commands that would open a dialog do not: Loft uses its default options, and commands that
-  need a file (Open, Save, Import, Export) are refused.
+  need a file (Open, Save, Import, Export) are refused, and so are the ones that run programs or
+  scripts (Run, RunPythonScript, LoadScript, RunScript, ReadCommandFile) or change the working
+  folder.
 - Only programs running as you on the same computer can connect; nothing listens on the
   network. **Options > AI Assistants** switches it off, and the status bar shows
   *Assistant connected* while an assistant is attached.
