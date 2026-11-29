@@ -5989,6 +5989,22 @@ mod tests {
         assert!(!app.doc.modified, "opening a file does not make it modified");
     }
 
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn solids_made_by_commands_get_an_exact_body() {
+        for (name, inputs) in [
+            ("Tube", vec![Input::Point(DVec3::ZERO), Input::Number(3.0), Input::Number(2.0), Input::Number(5.0)]),
+            ("Pyramid", vec![Input::Point(DVec3::ZERO), Input::Point(DVec3::new(3.0, 0.0, 0.0)), Input::Number(6.0)]),
+            ("TCone", vec![Input::Point(DVec3::ZERO), Input::Number(3.0), Input::Number(5.0), Input::Number(1.0)]),
+        ] {
+            let mut app = app_with_rect();
+            run(&mut app, name, &inputs);
+            let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
+            assert!(!solids.is_empty(), "{name} made no solid: {:?}", app.log);
+            assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "{name}: not exact; log {:?}", app.log);
+        }
+    }
+
     #[test]
     fn hovered_menu_candidate_is_highlighted() {
         let mut app = app_with_rect();

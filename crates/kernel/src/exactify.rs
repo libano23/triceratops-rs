@@ -44,31 +44,20 @@ pub fn exactify(b: &Brep) -> Result<Brep, KernelError> {
         tried.push(a);
         if let Some(roles) = roles_for(b, a, diag) {
             let solid = rebuild(b, a, &roles, diag)?;
-            let chord = tri_geom::brep_boolean::DEFAULT_TOLERANCE;
-            let want = legacy_volumes(b);
-            let got = solid.volume()?;
-            let off = want.iter().map(|w| ((got - w) / w.max(1e-12)).abs()).fold(f64::INFINITY, f64::min);
-            if off > 5e-3 {
-                return Err(refused(&format!("the rebuilt solid's volume {got:.4} does not match the polysurface's ({:.4} or {:.4})", want[0], want[1])));
+            let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
+            if !same_shape(b, &exact, diag) {
+                return Err(refused("the rebuilt solid is not the polysurface's shape"));
             }
-            return solid.to_brep(chord);
+            return Ok(exact);
         }
     }
     if let Some(solid) = polyhedron(b, diag) {
-        let want = legacy_volumes(b);
-        let got = solid.volume()?;
-        if want.iter().any(|w| ((got - w) / w.max(1e-12)).abs() <= 5e-3) {
-            return solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE);
-        }
-        return Err(refused("the rebuilt polyhedron's volume does not match the polysurface's"));
+        let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
+        return if same_shape(b, &exact, diag) { Ok(exact) } else { Err(refused("the rebuilt polyhedron is not the polysurface's shape")) };
     }
     if let Some(solid) = revolution(b, diag) {
-        let want = legacy_volumes(b);
-        let got = solid.volume()?;
-        if want.iter().any(|w| ((got - w) / w.max(1e-12)).abs() <= 5e-3) {
-            return solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE);
-        }
-        return Err(refused("the rebuilt solid of revolution's volume does not match the polysurface's"));
+        let exact = solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)?;
+        return if same_shape(b, &exact, diag) { Ok(exact) } else { Err(refused("the rebuilt solid of revolution is not the polysurface's shape")) };
     }
     Err(refused("the polysurface is not a stack of prisms along one axis, a polyhedron or a solid of revolution (a loft, a thread, a free-form face), which the solid kernel cannot rebuild yet"))
 }
@@ -367,24 +356,50 @@ fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
     (sewn.closed && sewn.open_edges.is_empty()).then(|| Solid::new(sewn.body))
 }
 
-/// The volumes the legacy faces' tessellation can mean: the signed sum, and the sum of each face's
-/// share taken as positive about the box centre (some old polysurfaces have a wall facing inward,
-/// which makes the signed sum meaningless).
-fn legacy_volumes(b: &Brep) -> [f64; 2] {
-    let centre = b.bounding_box().center();
-    let (mut signed, mut absolute) = (0.0, 0.0);
-    for f in &b.faces {
-        let m = f.tessellate(24, 24);
-        let c: f64 = (0..m.triangle_count())
-            .map(|k| {
-                let (p, q, r) = m.triangle(k);
-                (p - centre).dot((q - centre).cross(r - centre)) / 6.0
-            })
-            .sum();
-        signed += c;
-        absolute += c.abs();
+/// Whether the rebuilt solid is the legacy polysurface: points sampled on each lie on the other
+/// (to the tessellation's accuracy). It does not depend on how the legacy faces are oriented,
+/// which some old polysurfaces get wrong.
+fn same_shape(legacy: &Brep, exact: &Brep, diag: f64) -> bool {
+    let ma = legacy.tessellate(16, 16);
+    // the kernel's own mesh of the rebuilt solid: the face tessellation of curved trimmed faces can drop area
+    let mb = crate::mesh::export_mesh(exact).unwrap_or_else(|| exact.tessellate(64, 64));
+    let tol = 4e-3 * diag;
+    let near = |from: &tri_geom::Mesh, to: &tri_geom::Mesh| {
+        let step = (from.vertices.len() / 300).max(1);
+        from.vertices.iter().step_by(step).all(|p| (0..to.triangle_count()).any(|k| {
+            let (a, b, c) = to.triangle(k);
+            point_triangle(*p, a, b, c) <= tol
+        }))
+    };
+    // legacy tessellations can have gaps, so only the legacy faces' points must lie on the rebuilt
+    // solid, and the two must fill the same box
+    let on = near(&ma, &mb);
+    let (la, lb) = (legacy.bounding_box(), exact.bounding_box());
+    let same_box = (la.min - lb.min).abs().max_element() <= tol && (la.max - lb.max).abs().max_element() <= tol;
+    if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+        eprintln!("exactify: legacy points on the rebuilt solid {on}, same box {same_box} (tolerance {tol})");
     }
-    [signed.abs(), absolute]
+    on && same_box
+}
+
+/// The distance from `p` to the triangle `abc`.
+fn point_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> f64 {
+    let n = (b - a).cross(c - a);
+    let nn = n.length_squared();
+    if nn < 1e-300 {
+        return f64::INFINITY;
+    }
+    let q = p - n * ((p - a).dot(n) / nn);
+    let inside = |u: DVec3, v: DVec3, w: DVec3| (v - u).cross(q - u).dot(n) >= -1e-12 * nn.sqrt() * (w - u).length().max(1.0);
+    if inside(a, b, c) && inside(b, c, a) && inside(c, a, b) {
+        return (p - q).length();
+    }
+    let seg = |u: DVec3, v: DVec3| {
+        let d = v - u;
+        let t = ((p - u).dot(d) / d.length_squared().max(1e-300)).clamp(0.0, 1.0);
+        (p - (u + d * t)).length()
+    };
+    seg(a, b).min(seg(b, c)).min(seg(c, a))
 }
 
 /// The unit normal of a surface whose control points are all on one plane.
