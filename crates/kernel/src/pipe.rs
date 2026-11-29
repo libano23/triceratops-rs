@@ -23,11 +23,11 @@ pub fn pipe_solid(rail: &NurbsCurve, radius: f64) -> Result<Solid, KernelError> 
     // an arc: all points on a circle about a centre, in one plane
     let m = pts[32];
     let (u, v) = (m - a, b - m);
-    let n = u.cross(v).try_normalize().ok_or_else(|| refused("the rail is neither straight nor a circular arc"))?;
-    let centre = circumcentre(a, m, b)?;
+    let Some(n) = u.cross(v).try_normalize() else { return free_rail(rail, radius) };
+    let Ok(centre) = circumcentre(a, m, b) else { return free_rail(rail, radius) };
     let r = (a - centre).length();
     if pts.iter().any(|p| ((*p - centre).length() - r).abs() > 1e-6 * size || (*p - a).dot(n).abs() > 1e-6 * size) {
-        return Err(refused("the rail is neither straight nor a circular arc"));
+        return free_rail(rail, radius);
     }
     // the turn from start to end, counter-clockwise about `n` (n is chosen so that it is)
     let axis = if (a - centre).cross(m - centre).dot(n) >= 0.0 { n } else { -n };
@@ -67,4 +67,17 @@ fn circumcentre(a: DVec3, m: DVec3, b: DVec3) -> Result<DVec3, KernelError> {
         return Err(refused("the rail is straight"));
     }
     Ok(a + (q.cross(n) * p.length_squared() + n.cross(p) * q.length_squared()) / (2.0 * n.length_squared()))
+}
+
+/// A pipe along a free-form rail: the kernel's curve sweep of a circle, a solid whose wall is a
+/// spline surface within the kernel's sweep tolerance.
+fn free_rail(rail: &NurbsCurve, radius: f64) -> Result<Solid, KernelError> {
+    use solidcore_ops::sweep::{sweep_placed, SweepFrame};
+    let (t0, _) = rail.domain();
+    let tangent = rail.tangent_at(t0).try_normalize().ok_or_else(|| refused("the rail has no tangent at its start"))?;
+    let start = rail.start_point();
+    let profile = [Curve::Arc { center: start.to_array(), axis: tangent.to_array(), reference: tangent.any_orthonormal_vector().to_array(), radius, start: 0.0, end: std::f64::consts::TAU }];
+    let path = [Curve::Nurbs { degree: rail.degree, points: rail.control_points.iter().zip(&rail.weights).map(|(p, w)| [p.x, p.y, p.z, *w]).collect(), knots: rail.knots.clone() }];
+    let (body, _, _) = sweep_placed(&profile, &path, SweepFrame::Follow, true)?;
+    Ok(Solid::new(body))
 }

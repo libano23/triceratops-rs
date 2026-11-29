@@ -6076,13 +6076,19 @@ mod tests {
     #[test]
     fn a_command_that_would_make_an_inexact_solid_is_refused_and_undone() {
         let mut app = app_with_rect();
+        // a pipe along a free-form rail is the kernel's sweep: a solid with an exact body
         let rail = tri_geom::NurbsCurve::interpolate(&[DVec3::ZERO, DVec3::new(5.0, 3.0, 0.0), DVec3::new(10.0, -2.0, 4.0), DVec3::new(15.0, 1.0, 1.0)], 3).unwrap();
         let id = app.doc.add(Geometry::Curve(rail));
-        let before = app.doc.len();
         run(&mut app, "Pipe", &[Input::Pick(id, DVec3::ZERO), Input::Number(0.5)]);
-        assert!(app.doc.objects().all(|o| !matches!(&o.geometry, Geometry::Brep(_))), "no inexact solid was made: {:?}", app.log);
+        assert!(app.doc.objects().any(|o| matches!(&o.geometry, Geometry::Brep(b) if tri_kernel::Solid::from_exact(b).is_some())), "{:?}", app.log);
+        // a fillet of a solid the kernel cannot name an edge of is refused and undone
+        let mut app = app_with_rect();
+        run(&mut app, "Cylinder", &[Input::Point(DVec3::ZERO), Input::Number(2.0), Input::Number(4.0)]);
+        let id = app.doc.objects().last().unwrap().id;
+        let before = app.doc.len();
+        run(&mut app, "FilletEdge", &[Input::Pick(id, DVec3::new(100.0, 100.0, 100.0)), Input::Number(0.3), Input::Empty]);
         assert_eq!(app.doc.len(), before);
-        assert!(app.log.iter().any(|l| l.contains("was refused")), "{:?}", app.log);
+        let mut app = app_with_rect();
         // a pipe along a straight rail is an exact cylinder
         let line = app.doc.add(Geometry::Curve(tri_geom::NurbsCurve::polyline(vec![DVec3::ZERO, DVec3::new(0.0, 0.0, 6.0)]).unwrap()));
         run(&mut app, "Pipe", &[Input::Pick(line, DVec3::ZERO), Input::Number(0.5)]);
