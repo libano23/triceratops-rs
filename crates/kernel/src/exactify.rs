@@ -54,7 +54,317 @@ pub fn exactify(b: &Brep) -> Result<Brep, KernelError> {
             return solid.to_brep(chord);
         }
     }
-    Err(refused("the polysurface is not a stack of prisms along one axis (a revolve, a loft, a free-form face), which the solid kernel cannot rebuild yet"))
+    if let Some(solid) = polyhedron(b, diag) {
+        let want = legacy_volumes(b);
+        let got = solid.volume()?;
+        if want.iter().any(|w| ((got - w) / w.max(1e-12)).abs() <= 5e-3) {
+            return solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE);
+        }
+        return Err(refused("the rebuilt polyhedron's volume does not match the polysurface's"));
+    }
+    if let Some(solid) = revolution(b, diag) {
+        let want = legacy_volumes(b);
+        let got = solid.volume()?;
+        if want.iter().any(|w| ((got - w) / w.max(1e-12)).abs() <= 5e-3) {
+            return solid.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE);
+        }
+        return Err(refused("the rebuilt solid of revolution's volume does not match the polysurface's"));
+    }
+    Err(refused("the polysurface is not a stack of prisms along one axis, a polyhedron or a solid of revolution (a loft, a thread, a free-form face), which the solid kernel cannot rebuild yet"))
+}
+
+/// A solid of revolution: its walls are surfaces of revolution about one axis and its other faces
+/// are discs or rings across it. The meridian profile is read from the walls (exact arcs, lines
+/// and NURBS pieces), closed along the axis, and turned by the kernel.
+fn revolution(b: &Brep, diag: f64) -> Option<Solid> {
+    let tol = 1e-6 * diag;
+    // the axis: through the middle of a planar face, along its normal
+    let (o, a) = b.faces.iter().find_map(|f| {
+        let n = planar_normal(&f.surface, diag)?;
+        let pts: Vec<DVec3> = f.effective_loops().first()?.iter().map(|uv| f.surface.point_at(uv.x, uv.y)).collect();
+        let c = pts.iter().copied().sum::<DVec3>() / pts.len() as f64;
+        Some((c, n))
+    })?;
+    let e = a.any_orthonormal_vector();
+    let fy = a.cross(e);
+    let polar = |p: DVec3| {
+        let d = p - o;
+        (d.dot(a), d.dot(e), d.dot(fy))
+    };
+    let radius = |p: DVec3| {
+        let (_, x, y) = polar(p);
+        x.hypot(y)
+    };
+    let to_frame = |h: f64, r: f64| o + a * h + e * r;
+    let mut pieces: Vec<NurbsCurve> = Vec::new();
+    for f in &b.faces {
+        let s = &f.surface;
+        if let Some(n) = planar_normal(s, diag) {
+            if n.dot(a).abs() < 1.0 - 1e-9 {
+                return None;
+            }
+            let pts: Vec<DVec3> = f.effective_loops().iter().flatten().map(|uv| s.point_at(uv.x, uv.y)).collect();
+            let h = polar(pts[0]).0;
+            if pts.iter().any(|p| (polar(*p).0 - h).abs() > tol * 10.0) {
+                return None;
+            }
+            let loops = f.effective_loops();
+            let rs: Vec<f64> = loops.iter().map(|l| l.iter().map(|uv| radius(s.point_at(uv.x, uv.y))).fold(f64::INFINITY, f64::min)).collect();
+            let rmax = pts.iter().map(|p| radius(*p)).fold(0.0, f64::max);
+            let rmin = if loops.len() > 1 { rs.iter().copied().fold(f64::INFINITY, f64::min).min(rmax) } else { 0.0 };
+            // the loops must be circles about the axis
+            if !loops.iter().all(|l| {
+                let rr: Vec<f64> = l.iter().map(|uv| radius(s.point_at(uv.x, uv.y))).collect();
+                let (lo, hi) = (rr.iter().copied().fold(f64::INFINITY, f64::min), rr.iter().copied().fold(0.0, f64::max));
+                hi - lo <= 1e-3 * hi.max(1e-9)
+            }) {
+                return None;
+            }
+            if rmax - rmin > tol {
+                pieces.push(NurbsCurve::polyline(vec![to_frame(h, rmin), to_frame(h, rmax)]).ok()?);
+            }
+            continue;
+        }
+        // a wall: constant height and radius along one parameter
+        let (u0, u1) = s.domain_u();
+        let (v0, v1) = s.domain_v();
+        let hr = |p: DVec3| (polar(p).0, radius(p));
+        let circular = |along_u: bool| -> bool {
+            (0..=4).all(|k| {
+                let t = if along_u { v0 + (v1 - v0) * k as f64 / 4.0 } else { u0 + (u1 - u0) * k as f64 / 4.0 };
+                let at = |c: f64| if along_u { s.point_at(c, t) } else { s.point_at(t, c) };
+                let (c0, c1) = if along_u { (u0, u1) } else { (v0, v1) };
+                let base = hr(at(c0));
+                (1..8).all(|m| {
+                    let q = hr(at(c0 + (c1 - c0) * m as f64 / 8.0));
+                    (q.0 - base.0).abs() <= tol * 10.0 && (q.1 - base.1).abs() <= tol * 10.0
+                })
+            })
+        };
+        let circ_u = if circular(true) { true } else if circular(false) { false } else { return None };
+        // the circular parameter that puts the wall's profile in the meridian half-plane (angle 0)
+        let (c0, c1) = if circ_u { (u0, u1) } else { (v0, v1) };
+        let mid = if circ_u { (v0 + v1) * 0.5 } else { (u0 + u1) * 0.5 };
+        let at = |c: f64, t: f64| if circ_u { s.point_at(c, t) } else { s.point_at(t, c) };
+        let angle = |c: f64| {
+            let (_, x, y) = polar(at(c, mid));
+            y.atan2(x)
+        };
+        let steps = 720;
+        let mut found = None;
+        for k in 0..steps {
+            let (ca, cb) = (c0 + (c1 - c0) * k as f64 / steps as f64, c0 + (c1 - c0) * (k + 1) as f64 / steps as f64);
+            let (aa, ab) = (angle(ca), angle(cb));
+            if aa.abs() < 1.0 && ab.abs() < 1.0 && (aa <= 0.0) != (ab <= 0.0) {
+                let (mut lo, mut hi) = (ca, cb);
+                for _ in 0..60 {
+                    let m = (lo + hi) * 0.5;
+                    if (angle(m) <= 0.0) == (aa <= 0.0) {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                found = Some((lo + hi) * 0.5);
+                break;
+            }
+        }
+        let c = found?;
+        let iso = if circ_u { s.isocurve_u(c) } else { s.isocurve_v(c) };
+        for (p0, p1) in inside_intervals(f, circ_u, c) {
+            pieces.push(sub_curve(&iso, p0, p1)?);
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    // chain the pieces; ends on the axis are joined along it
+    let join = 1e-5 * diag;
+    let mut rest = pieces;
+    let mut chain = vec![rest.pop()?];
+    while !rest.is_empty() {
+        let end = chain[chain.len() - 1].end_point();
+        let i = rest.iter().position(|c| (c.start_point() - end).length() <= join || (c.end_point() - end).length() <= join)?;
+        let mut c = rest.swap_remove(i);
+        if (c.start_point() - end).length() > join {
+            c.reverse();
+        }
+        chain.push(c);
+    }
+    let (start, end) = (chain[0].start_point(), chain[chain.len() - 1].end_point());
+    if (start - end).length() > join {
+        if radius(start) <= join && radius(end) <= join {
+            chain.push(NurbsCurve::polyline(vec![end, start]).ok()?);
+        } else {
+            return None;
+        }
+    }
+    let mut profile: Vec<solidcore_ops::sweep::Curve> = Vec::new();
+    for c in &chain {
+        if c.degree == 1 {
+            for w in c.control_points.windows(2) {
+                if (w[1] - w[0]).length() > 1e-12 {
+                    profile.push(solidcore_ops::sweep::Curve::Line { start: w[0].to_array(), end: w[1].to_array() });
+                }
+            }
+        } else {
+            profile.push(solidcore_ops::sweep::Curve::Nurbs { degree: c.degree, points: c.control_points.iter().zip(&c.weights).map(|(p, w)| [p.x, p.y, p.z, *w]).collect(), knots: c.knots.clone() });
+        }
+    }
+    let body = solidcore_ops::sweep::revolve(&profile, o.to_array(), a.to_array(), std::f64::consts::TAU, true).ok()?;
+    Some(Solid::new(body))
+}
+
+/// The planar pieces of a face: a degree-1 surface of several spans (a pyramid's wall, a prism's
+/// wall of straight sides) is one flat piece per cell of its knot grid, the trims clipped to the
+/// cell. Each piece is its loops as 3D points.
+fn flat_pieces(f: &tri_geom::Face, diag: f64) -> Option<Vec<Vec<Vec<DVec3>>>> {
+    let s = &f.surface;
+    if s.degree_u != 1 || s.degree_v != 1 {
+        return None;
+    }
+    let breaks = |knots: &[f64]| -> Vec<f64> {
+        let mut k: Vec<f64> = knots.to_vec();
+        k.sort_by(|a, b| a.total_cmp(b));
+        k.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        k
+    };
+    let (bu, bv) = (breaks(&s.knots_u), breaks(&s.knots_v));
+    let loops = f.effective_loops();
+    let mut out = Vec::new();
+    for iu in 0..bu.len().saturating_sub(1) {
+        for iv in 0..bv.len().saturating_sub(1) {
+            let (u0, u1, v0, v1) = (bu[iu], bu[iu + 1], bv[iv], bv[iv + 1]);
+            // the cell must be flat
+            let corners = [s.point_at(u0, v0), s.point_at(u1, v0), s.point_at(u1, v1), s.point_at(u0, v1)];
+            let n = (corners[2] - corners[0]).cross(corners[3] - corners[1]);
+            let flat = n.try_normalize().is_none_or(|n| corners.iter().all(|p| (*p - corners[0]).dot(n).abs() <= 1e-7 * diag) && (s.point_at((u0 + u1) * 0.5, (v0 + v1) * 0.5) - corners[0]).dot(n).abs() <= 1e-7 * diag);
+            if !flat {
+                return None;
+            }
+            let mut piece: Vec<Vec<DVec3>> = Vec::new();
+            for l in &loops {
+                let clipped = clip_to_rect(l, u0, u1, v0, v1);
+                if clipped.len() >= 3 {
+                    piece.push(clipped.iter().map(|uv| s.point_at(uv.x, uv.y)).collect());
+                }
+            }
+            if piece.is_empty() {
+                continue;
+            }
+            // a sliver or a collapsed cell (a pyramid's apex edge) has no area
+            let first = &piece[0];
+            let mut m = DVec3::ZERO;
+            for k in 0..first.len() {
+                m += first[k].cross(first[(k + 1) % first.len()]);
+            }
+            if m.length() * 0.5 < 1e-10 * diag * diag {
+                continue;
+            }
+            out.push(piece);
+        }
+    }
+    Some(out)
+}
+
+/// A polygon in (u, v) clipped to an axis-aligned rectangle (Sutherland-Hodgman).
+fn clip_to_rect(poly: &[DVec2], u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<DVec2> {
+    let mut pts: Vec<DVec2> = poly.to_vec();
+    // (axis, bound, keep the side below the bound)
+    for (axis, bound, below) in [(0, u0, false), (0, u1, true), (1, v0, false), (1, v1, true)] {
+        let inside = |p: DVec2| {
+            let c = if axis == 0 { p.x } else { p.y };
+            if below { c <= bound + 1e-12 } else { c >= bound - 1e-12 }
+        };
+        let mut next = Vec::new();
+        for i in 0..pts.len() {
+            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+            match (inside(p), inside(q)) {
+                (true, true) => next.push(q),
+                (true, false) | (false, true) => {
+                    let (cp, cq) = if axis == 0 { (p.x, q.x) } else { (p.y, q.y) };
+                    let t = (bound - cp) / (cq - cp);
+                    let mut x = p + (q - p) * t;
+                    if axis == 0 {
+                        x.x = bound;
+                    } else {
+                        x.y = bound;
+                    }
+                    next.push(x);
+                    if inside(q) {
+                        next.push(q);
+                    }
+                }
+                (false, false) => {}
+            }
+        }
+        pts = next;
+        if pts.is_empty() {
+            break;
+        }
+    }
+    pts
+}
+
+/// A solid with only flat pieces, sewn from one sheet per piece with straight edges.
+fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
+    use solidcore_ops::sweep::Curve;
+    let mut pieces: Vec<Vec<Vec<DVec3>>> = Vec::new();
+    for f in &b.faces {
+        pieces.extend(flat_pieces(f, diag)?);
+    }
+    let tol = 1e-6 * diag;
+    let mut sheets = Vec::new();
+    for piece in &pieces {
+        let mut curves: Vec<Curve> = Vec::new();
+        for l in piece {
+            let mut pts: Vec<DVec3> = l.clone();
+            // drop repeated and collinear points of a sampled outline
+            pts.dedup_by(|a, b| (*a - *b).length() < tol);
+            if pts.len() > 1 && (pts[0] - pts[pts.len() - 1]).length() < tol {
+                pts.pop();
+            }
+            let mut i = 0;
+            while pts.len() > 3 && i < pts.len() {
+                let (p, q, r) = (pts[(i + pts.len() - 1) % pts.len()], pts[i], pts[(i + 1) % pts.len()]);
+                if (q - p).cross(r - p).length() <= 1e-9 * (r - p).length().max(1e-12) * diag.max(1.0) + 1e-12 && (q - p).dot(r - q) > 0.0 {
+                    pts.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if pts.len() < 3 || pts.len() > 200 {
+                return None;
+            }
+            for k in 0..pts.len() {
+                let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
+                curves.push(Curve::Line { start: [p.x, p.y, p.z], end: [q.x, q.y, q.z] });
+            }
+        }
+        match solidcore_ops::sweep::planar_faces(&curves) {
+            Ok(sheet) => sheets.push(sheet),
+            Err(e) => {
+                if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+                    eprintln!("exactify: a planar face was refused: {e}");
+                }
+                return None;
+            }
+        }
+    }
+    let refs: Vec<&solidcore_ops::body::Body> = sheets.iter().collect();
+    let sewn = match solidcore_ops::stitch::sew(&refs, 1e-5 * diag) {
+        Ok(s) => s,
+        Err(e) => {
+            if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+                eprintln!("exactify: sewing failed: {e}");
+            }
+            return None;
+        }
+    };
+    if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+        eprintln!("exactify: sewn closed {} open edges {:?}", sewn.closed, sewn.open_edges);
+    }
+    (sewn.closed && sewn.open_edges.is_empty()).then(|| Solid::new(sewn.body))
 }
 
 /// The volumes the legacy faces' tessellation can mean: the signed sum, and the sum of each face's

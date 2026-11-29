@@ -3452,3 +3452,48 @@ fn legacy_boxes_cylinders_and_notched_prisms_are_rebuilt_exact() {
         assert!((vol(&e) - area * 3.0).abs() < 1e-6 * area * 3.0 + 1e-6, "{} vs {}", vol(&e), area * 3.0);
     }
 }
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn a_legacy_pyramid_is_rebuilt_exact() {
+    let mut h = Harness::new();
+    h.start("Pyramid");
+    h.point(0.0, 0.0, 0.0);
+    h.point(3.0, 0.0, 0.0);
+    h.number(6.0);
+    let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("not a polysurface: {:?}", h.log) };
+    b.exact = None;
+    let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{e}"));
+    let v = tri_kernel::Solid::from_exact(&e).expect("exact").volume().unwrap();
+    // a square pyramid inscribed in a circle of radius 3: base 2 r^2 = 18, height 6
+    assert!((v - 18.0 * 6.0 / 3.0).abs() < 1e-6, "{v}");
+}
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn legacy_cones_and_truncated_cones_are_rebuilt_exact() {
+    use std::f64::consts::PI;
+    for (name, inputs, volume) in [
+        ("Cone", vec![(0.0, 0.0, 0.0)], PI * 9.0 * 5.0 / 3.0),
+        ("TCone", vec![(0.0, 0.0, 0.0)], PI * 5.0 / 3.0 * (9.0 + 3.0 * 1.0 + 1.0)),
+    ] {
+        let mut h = Harness::new();
+        h.start(name);
+        for p in &inputs {
+            h.point(p.0, p.1, p.2);
+        }
+        if name == "Cone" {
+            h.number(3.0);
+            h.number(5.0);
+        } else {
+            h.number(3.0);
+            h.number(5.0);
+            h.number(1.0);
+        }
+        let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("{name}: not a polysurface: {:?}", h.log) };
+        b.exact = None;
+        let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let v = tri_kernel::Solid::from_exact(&e).expect("exact").volume().unwrap();
+        assert!((v - volume).abs() < 1e-6 * volume, "{name}: {v} vs {volume}");
+    }
+}
