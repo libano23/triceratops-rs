@@ -574,6 +574,12 @@ pub trait Command {
     fn base_point(&self) -> Option<DVec3> {
         None
     }
+    /// A line a pending distance is measured along (origin, direction). The cursor then means
+    /// the point of that line nearest the view ray, so a distance can be dragged out in a
+    /// perspective view even where nothing is there to snap to.
+    fn distance_axis(&self, _doc: &Document) -> Option<(DVec3, DVec3)> {
+        None
+    }
 }
 
 /// Drives the active command, keeps the current prompt and echoes prompts to history.
@@ -678,6 +684,14 @@ impl CommandRunner {
 
     pub fn base_point(&self) -> Option<DVec3> {
         self.active.as_ref().and_then(|(_, c)| c.base_point())
+    }
+
+    /// The line the pending distance prompt is measured along, if the command has one.
+    pub fn distance_axis(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
+        if !matches!(self.prompt.as_ref().map(|p| &p.kind), Some(PromptKind::PointOrNumber)) {
+            return None;
+        }
+        self.active.as_ref().and_then(|(_, c)| c.distance_axis(doc))
     }
 
     pub fn preview(&self, cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {

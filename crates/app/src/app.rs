@@ -2203,6 +2203,18 @@ impl App {
             return (p, Some(k));
         }
 
+        // a distance being dragged out: the point of its axis nearest the view ray, which also works
+        // where the ray never meets anything (the Perspective view); end-on views fall through
+        if self.constraints.distance.is_none() && self.constraints.direction.is_none() && self.constraints.angle_deg.is_none() {
+            if let Some((o, d)) = self.runner.distance_axis(&self.doc).filter(|(_, d)| d.length() > 1e-9) {
+                let d = d.normalize();
+                if ray.dir.normalize_or_zero().dot(d).abs() < 0.98 {
+                    let (_, _, p) = ray.closest_to_segment(o - d * 1e6, o + d * 1e6);
+                    return (p, None);
+                }
+            }
+        }
+
         // construction plane
         let mut p = match cplane.intersect_ray(&ray) {
             Some(t) if t > 0.0 || cam.projection == Projection::Parallel => ray.at(t),
@@ -4894,6 +4906,7 @@ impl App {
             self.scene.tier.hash(&mut h);
             self.locust.preview_rev.hash(&mut h);
             sel_hash.hash(&mut h);
+            self.selection_menu.as_ref().and_then(|m| m.hovered).hash(&mut h);
             (v.display as u8).hash(&mut h);
             let cp = v.cplane();
             for val in [cp.z_axis.x, cp.z_axis.y, cp.z_axis.z, cp.x_axis.x, cp.x_axis.y, cp.x_axis.z, cp.origin.x, cp.origin.y, cp.origin.z] {
@@ -5783,6 +5796,58 @@ mod tests {
         assert!(app.selection_menu.is_none());
         let changed = app.build_batches();
         assert!(changed[2]);
+    }
+
+    #[test]
+    fn preview_is_drawn_in_the_perspective_view() {
+        let mut app = app_with_rect();
+        app.layout = Layout::Single;
+        app.active = 1; // Perspective
+        app.start_command("Line");
+        app.with_ctx(|r, c| r.feed(Input::Point(DVec3::ZERO), c));
+        app.zoom_extents(false, true);
+        let s = screen_of(&app, DVec3::new(10.0, 5.0, 0.0));
+        app.update_cursor(1, s);
+        app.build_batches();
+        let o = &app.overlay_batches[1];
+        eprintln!("persp cursor {:?} lines {} xray {}", app.cursor.map(|c| c.world), o.lines.len(), o.xray_lines.len());
+        assert!(o.xray_lines.len() >= 2, "no preview in the overlay");
+    }
+
+    #[test]
+    fn extrusion_distance_follows_the_cursor_in_perspective() {
+        let mut app = app_with_rect();
+        run(&mut app, "Circle", &[Input::Point(DVec3::ZERO), Input::Number(5.0)]);
+        let c = app.doc.objects().next().unwrap().id;
+        app.doc.select(c, true);
+        app.active = 1;
+        app.zoom_extents(false, true);
+        app.start_command("ExtrudeCrv");
+        assert!(app.runner.distance_axis(&app.doc).is_some());
+        let s = screen_of(&app, DVec3::new(0.0, 0.0, 6.0)) + DVec2::new(3.0, 0.0);
+        app.update_cursor(1, s);
+        let w = app.cursor.unwrap().world;
+        assert!(w.z > 1.0, "the cursor means a height: {w:?}");
+        app.build_batches();
+        assert!(app.overlay_batches[1].xray_lines.len() >= 2, "no ghost of the extrusion");
+    }
+
+    #[test]
+    fn hovered_menu_candidate_is_highlighted() {
+        let mut app = app_with_rect();
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        app.zoom_extents(false, true);
+        let before = app.build_batches();
+        let n0 = app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(app.colors.selected)[..3]).count();
+        let _ = before;
+        let s = screen_of(&app, DVec3::new(5.0, 0.0, 0.0));
+        app.viewport_click(0, s, false, false);
+        let menu = app.selection_menu.clone().expect("menu");
+        app.selection_menu.as_mut().unwrap().hovered = Some(menu.candidates[0]);
+        app.build_batches();
+        let n1 = app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(app.colors.selected)[..3]).count();
+        assert!(n1 > n0, "no highlighted lines: {n0} -> {n1}");
     }
 
     #[test]

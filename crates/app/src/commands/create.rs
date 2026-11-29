@@ -2298,6 +2298,10 @@ impl ExtrudeCmd {
 }
 
 impl Command for ExtrudeCmd {
+    fn distance_axis(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
+        let c = self.curves.first().and_then(|id| doc.get(*id))?.geometry.as_curve()?;
+        Some((self.base(doc), self.dir_for(c)))
+    }
     fn start(&mut self, ctx: &mut CmdCtx) -> Step {
         self.cplane = ctx.cplane;
         self.solid = ctx.mem_bool("ExtrudeCrv.Solid", true);

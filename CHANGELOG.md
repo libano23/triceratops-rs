@@ -12,10 +12,14 @@ before tagging a release, rename "Unreleased" to the version and date (see
 * Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
   axis): intersection curves that stopped short of the face edge left the result open. Failures in
   a 40-case sweep went from 9 to 3.
-* A selection menu's hovered candidate is highlighted in the viewport.
+* A selection menu's hovered candidate is highlighted in the viewport (the scene was not redrawn
+  when only the hover changed).
 * Command previews show through shaded objects (they were hidden in the Perspective view).
+* ExtrudeCrv: dragging the distance in the Perspective view follows the cursor along the extrusion
+  axis; it used to read 0 unless the cursor snapped to something off the construction plane.
 * Right click no longer repeats Undo or Redo.
-* Blender theme: black (the default layer colour) is drawn lilac instead of black.
+* Blender theme: black (the default layer colour) is drawn lilac instead of black, and the
+  regions touch each other like in the other themes.
 * Help > About shows the real version.
 
 ## 0.5.2 - 2026-11-27

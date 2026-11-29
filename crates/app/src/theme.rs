@@ -273,8 +273,8 @@ impl Theme {
                 tooltip_bg: [24, 24, 24],
                 tooltip_text: [230, 230, 230],
                 rounding: 4,
-                region_rounding: 6,
-                region_gap: 3.0,
+                region_rounding: 0,
+                region_gap: 0.0,
                 font_size: 13.0,
             },
             viewport: AppearanceColors {
