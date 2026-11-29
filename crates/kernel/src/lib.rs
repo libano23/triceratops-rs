@@ -10,6 +10,10 @@ mod exactify;
 #[cfg(feature = "solidcore")]
 mod faces;
 #[cfg(feature = "solidcore")]
+mod pipe;
+#[cfg(feature = "solidcore")]
+mod screw;
+#[cfg(feature = "solidcore")]
 mod solid;
 #[cfg(feature = "solidcore")]
 mod mesh;
@@ -20,6 +24,10 @@ mod step;
 pub use solid::{BooleanOp, KernelError, Solid};
 #[cfg(feature = "solidcore")]
 pub use exactify::exactify;
+#[cfg(feature = "solidcore")]
+pub use pipe::pipe_solid;
+#[cfg(feature = "solidcore")]
+pub use screw::{fit_helix, screw_solid, Helix};
 #[cfg(feature = "solidcore")]
 pub use mesh::export_mesh;
 #[cfg(feature = "solidcore")]

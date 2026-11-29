@@ -729,6 +729,10 @@ pub struct App {
     pub message_box: Option<String>,
     /// Commands are being run for an AI assistant: no modal dialogs, messages go to the log.
     pub assistant_mode: bool,
+    /// The undo depth when the running command started (a command refused afterwards is undone back to it).
+    undo_mark: usize,
+    /// Closed solids without an exact body when the running command started (a command is judged by what it adds to them).
+    inexact_before: std::collections::HashSet<ObjectId>,
     /// The running command was started by an assistant.
     pub assistant_owns_command: bool,
     /// Script lines waiting for the running job to end, and whether an assistant sent them.
@@ -860,6 +864,8 @@ impl App {
             last_added: Vec::new(),
             message_box: None,
             assistant_mode: false,
+            undo_mark: 0,
+            inexact_before: Default::default(),
             assistant_owns_command: false,
             pending_lines: Vec::new(),
             pending_assistant: false,
@@ -1666,6 +1672,8 @@ impl App {
         let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
         self.pick_order = self.doc.selected_ids();
         self.constraints = Constraints::default();
+        self.undo_mark = self.doc.undo_len();
+        self.inexact_before = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact.is_none())).map(|o| o.id).collect();
         let name = name.to_string();
         let typed = typed.to_string();
         let pre = self.pick_order.clone();
@@ -3825,21 +3833,30 @@ impl App {
     #[cfg(not(feature = "kernel-solidcore"))]
     pub fn exactify_solids(&mut self) {}
 
-    /// A solid a command has just made without an exact body is rebuilt on the kernel; one the
-    /// kernel cannot rebuild is reported.
+    /// A solid a command has just made without an exact body is rebuilt on the kernel; if the
+    /// kernel cannot rebuild it the command is refused and undone: no solid is made that is not exact.
     #[cfg(feature = "kernel-solidcore")]
-    fn exactify_added(&mut self, added: &[ObjectId]) {
-        for id in added {
+    fn exactify_added(&mut self, _added: &[ObjectId]) {
+        let mut refused: Vec<String> = Vec::new();
+        // what the command made or closed: closed solids with no exact body that it did not start with
+        let fresh: Vec<ObjectId> = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact.is_none()) && !self.inexact_before.contains(&o.id)).map(|o| o.id).collect();
+        for id in &fresh {
             let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
-            if !b.closed || tri_kernel::Solid::from_exact(&b).is_some() {
-                continue;
-            }
             match tri_kernel::exactify(&b) {
                 Ok(exact) => {
                     self.doc.replace_geometry(*id, Geometry::Brep(exact));
                 }
-                Err(e) => self.log.push(format!("#{id} is not an exact solid: {e}")),
+                Err(e) => refused.push(format!("{e}")),
             }
+        }
+        if let Some(why) = refused.first() {
+            let mut undone = 0;
+            while self.doc.undo_len() > self.undo_mark && undone < 64 {
+                self.doc.undo();
+                undone += 1;
+            }
+            let name = self.runner.last_command.clone().unwrap_or_default();
+            self.log.push(format!("{name} was refused: it would make a solid that is not exact ({why})."));
         }
     }
 
@@ -6003,6 +6020,23 @@ mod tests {
             assert!(!solids.is_empty(), "{name} made no solid: {:?}", app.log);
             assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "{name}: not exact; log {:?}", app.log);
         }
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn a_command_that_would_make_an_inexact_solid_is_refused_and_undone() {
+        let mut app = app_with_rect();
+        let rail = tri_geom::NurbsCurve::interpolate(&[DVec3::ZERO, DVec3::new(5.0, 3.0, 0.0), DVec3::new(10.0, -2.0, 4.0), DVec3::new(15.0, 1.0, 1.0)], 3).unwrap();
+        let id = app.doc.add(Geometry::Curve(rail));
+        let before = app.doc.len();
+        run(&mut app, "Pipe", &[Input::Pick(id, DVec3::ZERO), Input::Number(0.5)]);
+        assert!(app.doc.objects().all(|o| !matches!(&o.geometry, Geometry::Brep(_))), "no inexact solid was made: {:?}", app.log);
+        assert_eq!(app.doc.len(), before);
+        assert!(app.log.iter().any(|l| l.contains("was refused")), "{:?}", app.log);
+        // a pipe along a straight rail is an exact cylinder
+        let line = app.doc.add(Geometry::Curve(tri_geom::NurbsCurve::polyline(vec![DVec3::ZERO, DVec3::new(0.0, 0.0, 6.0)]).unwrap()));
+        run(&mut app, "Pipe", &[Input::Pick(line, DVec3::ZERO), Input::Number(0.5)]);
+        assert!(app.doc.objects().any(|o| matches!(&o.geometry, Geometry::Brep(b) if tri_kernel::Solid::from_exact(b).is_some())), "{:?}", app.log);
     }
 
     #[test]

@@ -115,6 +115,13 @@ pub fn register(r: &mut Registry) {
     r.elem("Extrude Along Curve", "Surface", vec![geo("Profile"), geo("Path")], &["Solid"], |_, a| {
         // a closed profile swept along the path and capped into a solid
         let (prof, path) = (a.curve(0)?, a.curve(1)?);
+        // along a helix (a thread) the sweep is the kernel's exact screw
+        #[cfg(feature = "kernel-solidcore")]
+        if prof.is_closed() && !path.is_closed() {
+            if let Some(b) = tri_kernel::fit_helix(&path).and_then(|h| tri_kernel::screw_solid(&prof, &h).ok()).and_then(|s| s.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE).ok()) {
+                return one(g(Geometry::Brep(b)));
+            }
+        }
         let side = surface2::sweep1_surface(&prof, &path, false)?;
         if prof.is_closed() && !path.is_closed() {
             let sections = surface2::sweep_sections_pub(&prof, &path, 24);

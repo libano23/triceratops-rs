@@ -7,6 +7,16 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## Unreleased
 
+### No solid that is not exact
+
+* A command that would make or close a solid the solid kernel cannot represent is refused and
+  undone, with the reason in the log; no solid without an exact body is made any more. Threads
+  (a closed section swept along a helix: Sweep1, Locust's Extrude Along Curve) are the kernel's
+  exact screw, capped, and Pipe along a line or a circular arc is an exact cylinder or turned
+  circle. Not available as solids until the kernel can build them: a pipe along a free-form
+  rail, fillets and blends of solids, OffsetSrf and ExtrudeSrf of curved surfaces, lofts closed
+  into solids. Solids read from a file that cannot be rebuilt are kept and listed.
+
 ### Security and data safety
 
 * MCP assistants can no longer run programs or scripts (`Run`, `RunPythonScript`, `LoadScript`,

@@ -850,6 +850,11 @@ impl Document {
         self.redo_stack.clear();
     }
 
+    /// How many steps can be undone.
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let rec = self.undo_stack.pop()?;
         let current = UndoRecord { label: rec.label.clone(), state: self.state.clone(), selection: self.selection.clone() };
