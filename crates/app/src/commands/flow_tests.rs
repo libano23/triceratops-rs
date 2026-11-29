@@ -3326,3 +3326,30 @@ fn tall_prism_minus_low_prism_has_the_right_volume() {
     let r = super::misc4::boolean_geometry_checked(low, tall, tri_geom::mesh_csg::BooleanOp::Difference).expect("low minus tall");
     assert!((vol(&r) - (vl - common)).abs() < 0.5, "{} vs {}", vol(&r), vl - common);
 }
+
+/// Every command that asks for a height shows a ghost in a perspective view: the cursor means a
+/// point along the construction plane's normal through the command's base.
+#[test]
+fn height_prompts_have_a_distance_axis() {
+    let cases: &[(&str, &[(f64, f64, f64)], &[f64])] = &[
+        ("Box", &[(0.0, 0.0, 0.0), (4.0, 3.0, 0.0)], &[]),
+        ("Cylinder", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Cone", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Pyramid", &[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)], &[]),
+        ("TCone", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Tube", &[(0.0, 0.0, 0.0)], &[3.0, 2.0]),
+    ];
+    for (name, points, numbers) in cases {
+        let mut h = Harness::new();
+        h.start(name);
+        for p in points.iter() {
+            h.point(p.0, p.1, p.2);
+        }
+        for n in numbers.iter() {
+            h.number(*n);
+        }
+        let prompt = h.prompt();
+        let axis = h.runner.distance_axis(&h.doc, DVec3::Z);
+        assert!(axis.is_some_and(|(_, d)| (d.dot(DVec3::Z) - 1.0).abs() < 1e-9), "{name}: no axis at '{prompt}'");
+    }
+}

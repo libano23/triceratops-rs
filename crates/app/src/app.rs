@@ -2206,7 +2206,7 @@ impl App {
         // a distance being dragged out: the point of its axis nearest the view ray, which also works
         // where the ray never meets anything (the Perspective view); end-on views fall through
         if self.constraints.distance.is_none() && self.constraints.direction.is_none() && self.constraints.angle_deg.is_none() {
-            if let Some((o, d)) = self.runner.distance_axis(&self.doc).filter(|(_, d)| d.length() > 1e-9) {
+            if let Some((o, d)) = self.runner.distance_axis(&self.doc, cplane.z_axis).filter(|(_, d)| d.length() > 1e-9) {
                 let d = d.normalize();
                 if ray.dir.normalize_or_zero().dot(d).abs() < 0.98 {
                     let (_, _, p) = ray.closest_to_segment(o - d * 1e6, o + d * 1e6);
@@ -5823,7 +5823,7 @@ mod tests {
         app.active = 1;
         app.zoom_extents(false, true);
         app.start_command("ExtrudeCrv");
-        assert!(app.runner.distance_axis(&app.doc).is_some());
+        assert!(app.runner.distance_axis(&app.doc, DVec3::Z).is_some());
         let s = screen_of(&app, DVec3::new(0.0, 0.0, 6.0)) + DVec2::new(3.0, 0.0);
         app.update_cursor(1, s);
         let w = app.cursor.unwrap().world;

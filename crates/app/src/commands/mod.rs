@@ -687,11 +687,16 @@ impl CommandRunner {
     }
 
     /// The line the pending distance prompt is measured along, if the command has one.
-    pub fn distance_axis(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
-        if !matches!(self.prompt.as_ref().map(|p| &p.kind), Some(PromptKind::PointOrNumber)) {
-            return None;
+    pub fn distance_axis(&self, doc: &Document, up: DVec3) -> Option<(DVec3, DVec3)> {
+        let p = self.prompt.as_ref().filter(|p| matches!(p.kind, PromptKind::PointOrNumber))?;
+        let cmd = self.active.as_ref().map(|(_, c)| c)?;
+        if let Some(axis) = cmd.distance_axis(doc) {
+            return Some(axis);
         }
-        self.active.as_ref().and_then(|(_, c)| c.distance_axis(doc))
+        // the height of a solid, from the base the command has: along the construction plane's normal
+        let msg = p.msg.to_lowercase();
+        let height = msg.starts_with("height") || msg.starts_with("extrusion distance") || (msg.starts_with("end of ") && ["cylinder", "cone", "pyramid", "tube"].iter().any(|k| msg.contains(k)));
+        height.then(|| cmd.base_point().map(|b| (b, up))).flatten()
     }
 
     pub fn preview(&self, cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {
