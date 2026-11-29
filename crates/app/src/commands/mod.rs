@@ -737,7 +737,9 @@ impl CommandRunner {
             ctx.log(format!("The {name} command is not implemented in triceratops yet."));
             return;
         };
-        self.last_command = Some(name.to_string());
+        if !matches!(name, "Undo" | "Redo") {
+            self.last_command = Some(name.to_string());
+        }
         self.recorded.clear();
         self.finished = None;
         self.ambient = Some(previews::Ambient::of(ctx));

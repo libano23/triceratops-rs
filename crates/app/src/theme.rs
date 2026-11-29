@@ -22,6 +22,9 @@ pub struct AppearanceColors {
     pub selected: Rgb,
     pub locked: Rgb,
     pub new_layer: Rgb,
+    /// Replaces pure black (the default layer colour) when drawing objects; black on the default layer is
+    /// invisible on dark backgrounds.
+    pub black_lines: Rgb,
     pub feedback: Rgb,
     pub tracking: Rgb,
     pub crosshair: Rgb,
@@ -47,6 +50,7 @@ impl Default for AppearanceColors {
             selected: [255, 255, 0],
             locked: [100, 100, 100],
             new_layer: [0, 0, 0],
+            black_lines: [0, 0, 0],
             feedback: [0, 0, 0],
             tracking: [0, 0, 0],
             crosshair: [0, 0, 0],
@@ -286,6 +290,7 @@ impl Theme {
                 selected: [255, 160, 40],
                 locked: [120, 120, 120],
                 new_layer: [230, 230, 230],
+                black_lines: [190, 165, 235],
                 feedback: [255, 255, 255],
                 tracking: [255, 255, 255],
                 crosshair: [230, 230, 230],

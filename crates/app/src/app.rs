@@ -4965,14 +4965,14 @@ impl App {
             }
             let mode = o.attributes.user_text.iter().find(|(k, _)| k == "DisplayMode").and_then(|(_, v)| DisplayMode::from_name(v)).unwrap_or(mode);
             let mode = if self.render_mesh_hidden && mode.shaded() && !od.is_curve { DisplayMode::Wireframe } else { mode };
-            let selected = self.doc.is_selected(od.id);
+            let selected = self.doc.is_selected(od.id) || self.selection_menu.as_ref().is_some_and(|m| m.hovered == Some(od.id));
             let base: [u8; 3] = if selected {
                 self.colors.selected
             } else if self.doc.is_locked(o) {
                 self.colors.locked
             } else {
                 let c = self.doc.display_color(o);
-                [c[0], c[1], c[2]]
+                if c[..3] == [0, 0, 0] { self.colors.black_lines } else { [c[0], c[1], c[2]] }
             };
             let base = if mode.white_background() && !selected { [0, 0, 0] } else { base };
             let line_color = lin(base);
@@ -5202,6 +5202,7 @@ impl App {
         }
         let col = lin(if v.display.white_background() { [0, 0, 0] } else { self.colors.feedback });
         let tol = v.camera.world_per_pixel(v.rect.h) * 0.5;
+        let mark = b.line_mark();
         for p in preview {
             match p {
                 Preview::Line(a, c) => b.line(*a, *c, col),
@@ -5241,6 +5242,8 @@ impl App {
                 Preview::Point(p) => b.point(*p, 4.0, col),
             }
         }
+        // previews must show through shaded objects (the Perspective view is shaded by default)
+        b.xray_from(mark);
         if let Some(pts) = &self.sketch_points {
             b.polyline(pts, col);
         }

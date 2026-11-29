@@ -7,6 +7,17 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## Unreleased
 
+### Fixed
+
+* Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
+  axis): intersection curves that stopped short of the face edge left the result open. Failures in
+  a 40-case sweep went from 9 to 3.
+* A selection menu's hovered candidate is highlighted in the viewport.
+* Command previews show through shaded objects (they were hidden in the Perspective view).
+* Right click no longer repeats Undo or Redo.
+* Blender theme: black (the default layer colour) is drawn lilac instead of black.
+* Help > About shows the real version.
+
 ## 0.5.2 - 2026-11-27
 
 ### Fixed

@@ -14,17 +14,18 @@ struct Harness {
     requests: Vec<AppRequest>,
     memory: HashMap<String, String>,
     runner: CommandRunner,
+    cplane: Plane,
 }
 
 impl Harness {
     fn new() -> Self {
-        Self { doc: Document::new(), log: Vec::new(), requests: Vec::new(), memory: HashMap::new(), runner: CommandRunner::default() }
+        Self { doc: Document::new(), log: Vec::new(), requests: Vec::new(), memory: HashMap::new(), runner: CommandRunner::default(), cplane: Plane::world_xy() }
     }
     fn ctx<R>(&mut self, f: impl FnOnce(&mut CommandRunner, &mut CmdCtx) -> R) -> R {
         let mut ctx = CmdCtx {
             doc: &mut self.doc,
             log: &mut self.log,
-            cplane: Plane::world_xy(),
+            cplane: self.cplane,
             view_dir: -DVec3::Z,
             view_eye: DVec3::new(0.0, 0.0, 100.0),
             requests: &mut self.requests,
@@ -3173,4 +3174,132 @@ fn helix_axis_can_be_a_world_axis_through_a_point() {
     h.number(2.0);
     let bb = h.doc.objects().find(|o| matches!(o.geometry, Geometry::Curve(_))).expect("the helix").geometry.bounding_box();
     assert!(bb.max.x > bb.min.x + 0.5 && (bb.max.y - bb.min.y - 4.0).abs() < 0.1, "a helix around an axis parallel to X: {bb:?}");
+}
+
+mod boolean_fuzz {
+    use super::*;
+
+    fn rnd(s: &mut u64) -> f64 {
+        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*s >> 33) as f64) / (1u64 << 31) as f64
+    }
+
+    /// A polygon prism minus an ellipse prism, over many placements.
+    #[test]
+    fn polygon_prism_minus_ellipse_prism() {
+        let mut seed = 12345u64;
+        let mut fails = Vec::new();
+        for case in 0..40 {
+            let mut h = Harness::new();
+            let n = 3 + (rnd(&mut seed) * 6.0) as usize;
+            let r0 = 20.0 + rnd(&mut seed) * 20.0;
+            h.start("Polyline");
+            let mut first = None;
+            for k in 0..n {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                let r = r0 * (0.7 + 0.3 * rnd(&mut seed));
+                let p = (r * a.cos(), r * a.sin());
+                first.get_or_insert(p);
+                h.point(p.0, p.1, 0.0);
+            }
+            let f = first.unwrap();
+            h.point(f.0, f.1, 0.0);
+            h.enter();
+            let poly = h.doc.objects().last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(poly, true);
+            h.start("ExtrudeCrv");
+            h.number(10.0);
+            let prism = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            let (cx, cy) = ((rnd(&mut seed) - 0.5) * r0, (rnd(&mut seed) - 0.5) * r0);
+            let (a, b) = (3.0 + rnd(&mut seed) * 12.0, 2.0 + rnd(&mut seed) * 8.0);
+            let rot = rnd(&mut seed) * std::f64::consts::PI;
+            let z0 = [0.0, -5.0, 2.0][case % 3];
+            let len = [10.0, 20.0, 5.0][(case / 3) % 3];
+            h.start("Ellipse");
+            h.point(cx, cy, z0);
+            h.point(cx + a * rot.cos(), cy + a * rot.sin(), z0);
+            h.point(cx - b * rot.sin(), cy + b * rot.cos(), z0);
+            let ell = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Curve(_))).last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(ell, true);
+            h.start("ExtrudeCrv");
+            h.number(len);
+            let cutter = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            assert_ne!(cutter, prism);
+            h.doc.clear_selection();
+            h.start("BooleanDifference");
+            h.objects(vec![prism]);
+            h.objects(vec![cutter]);
+            let ok = h.doc.get(prism).is_none() && h.doc.get(cutter).is_none();
+            if !ok {
+                fails.push(format!("case {case}: n={n} r0={r0:.1} c=({cx:.1},{cy:.1}) a={a:.1} b={b:.1} rot={rot:.2} z0={z0} len={len}: {:?}", h.log.last()));
+            }
+        }
+        assert!(fails.is_empty(), "{} failures:\n{}", fails.len(), fails.join("\n"));
+    }
+
+    /// The ellipse stands in a vertical plane and is extruded sideways through the prism.
+    #[test]
+    fn polygon_prism_minus_sideways_ellipse_prism() {
+        let mut seed = 777u64;
+        let mut fails = Vec::new();
+        for case in 0..40 {
+            let mut h = Harness::new();
+            let n = 3 + (rnd(&mut seed) * 6.0) as usize;
+            let r0 = 20.0 + rnd(&mut seed) * 20.0;
+            h.start("Polyline");
+            let mut first = None;
+            for k in 0..n {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                let r = r0 * (0.7 + 0.3 * rnd(&mut seed));
+                let p = (r * a.cos(), r * a.sin());
+                first.get_or_insert(p);
+                h.point(p.0, p.1, 0.0);
+            }
+            let f = first.unwrap();
+            h.point(f.0, f.1, 0.0);
+            h.enter();
+            let poly = h.doc.objects().last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(poly, true);
+            h.start("ExtrudeCrv");
+            h.number(10.0);
+            let prism = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            let (cx, cz) = ((rnd(&mut seed) - 0.5) * r0, 1.0 + rnd(&mut seed) * 8.0);
+            let (a, b) = (3.0 + rnd(&mut seed) * 8.0, 2.0 + rnd(&mut seed) * 5.0);
+            // plane XZ (extrude along Y) or YZ (along X)
+            let along_y = case % 2 == 0;
+            let y0 = -r0 * 1.5;
+            h.cplane = Plane::from_normal(if along_y { DVec3::new(0.0, y0, 0.0) } else { DVec3::new(y0, 0.0, 0.0) }, if along_y { DVec3::Y } else { DVec3::X });
+            h.start("Ellipse");
+            if along_y {
+                h.point(cx, y0, cz);
+                h.point(cx + a, y0, cz);
+                h.point(cx, y0, cz + b);
+            } else {
+                h.point(y0, cx, cz);
+                h.point(y0, cx + a, cz);
+                h.point(y0, cx, cz + b);
+            }
+            let ell = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Curve(_))).last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(ell, true);
+            h.start("ExtrudeCrv");
+            h.number(r0 * 3.0);
+            h.cplane = Plane::world_xy();
+            let cutter = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            assert_ne!(cutter, prism, "log {:?}", h.log);
+            h.doc.clear_selection();
+            h.start("BooleanDifference");
+            h.objects(vec![prism]);
+            h.objects(vec![cutter]);
+            if h.doc.get(prism).is_some() || h.doc.get(cutter).is_some() {
+                fails.push(format!("case {case}: n={n} r0={r0:.1} c=({cx:.1},{cz:.1}) a={a:.1} b={b:.1} along_y={along_y}: {:?}", h.log.last()));
+            }
+        }
+        // 9 of 40 failed before open curve ends could reach their face edge from further away;
+        // 3 remain (ends that stop short at a shallow angle): do not let it get worse
+        assert!(fails.len() <= 3, "{} failures:\n{}", fails.len(), fails.join("\n"));
+    }
 }

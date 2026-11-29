@@ -184,7 +184,7 @@ pub fn menu_bar(app: &mut App, root: &mut egui::Ui) {
                 }
                 ui.separator();
                 if ui.button("About triceratops").clicked() {
-                    app.message_box = Some("triceratops 0.1 — a Rust re-implementation of the Triceratops interface and NURBS modeling workflow.".into());
+                    app.message_box = Some(crate::app::about_text());
                     ui.close();
                 }
             });
