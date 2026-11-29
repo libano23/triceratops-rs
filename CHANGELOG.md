@@ -29,7 +29,8 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 * Solids without an exact body are rebuilt on the solid kernel: when a `.3dm` file, a `.tri` file
   or an import is opened, when a command makes one, and as the operands of a Boolean. Works for
-  every polysurface whose walls all run along one axis (prisms, prisms with holes, stacked and
+  polyhedra (a pyramid, a truncated pyramid), solids of revolution (cones, truncated cones, capped
+  revolves) and every polysurface whose walls all run along one axis (prisms, prisms with holes, stacked and
   cut prisms, which is what ExtrudeCrv, MakeHole and the Booleans of those gave): each layer's
   section is read from the walls (lines, arcs and NURBS pieces, not the sampled trims) and
   extruded by the kernel. Solids the kernel cannot rebuild yet (revolves, lofts, free-form
