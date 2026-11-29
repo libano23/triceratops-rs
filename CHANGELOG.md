@@ -27,6 +27,11 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ### Fixed
 
+* ExtrudeCrv of a closed planar curve makes an exact solid (it was a plain polysurface), so the
+  Booleans and MakeHole on it run on the solid kernel: clean faces, a true cylinder in the hole and
+  an exact STEP export, instead of the surface Boolean's sampled trims and spurious faces. Solids
+  read from a `.3dm` file, and ones made by other commands (Revolve, Loft, ...), still have no
+  exact body.
 * Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
   axis): intersection curves that stopped short of the face edge left the result open. Failures in
   a 40-case sweep went from 9 to 3.

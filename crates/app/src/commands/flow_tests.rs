@@ -3304,31 +3304,42 @@ mod boolean_fuzz {
     }
 }
 
-/// test_models/boolean.3dm: two overlapping prisms of different heights. The low one cut out of the
-/// tall one used to give a wall whose triangles covered what the trim had cut away.
+/// Two overlapping prisms of different heights (the legacy path: no exact body). The low one cut
+/// out of the tall one used to give a wall whose triangles covered what the trim had cut away.
 #[test]
 fn tall_prism_minus_low_prism_has_the_right_volume() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
-    let (state, _, _) = tri_doc::io3dm::load(&path).unwrap();
-    let mut solids: Vec<Geometry> = state.objects.values().filter(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.geometry.clone()).collect();
-    solids.sort_by(|a, b| a.bounding_box().max.z.total_cmp(&b.bounding_box().max.z));
+    let mut h = Harness::new();
+    let prism = |h: &mut Harness, x0: f64, y0: f64, x1: f64, y1: f64, height: f64| -> Geometry {
+        h.start("Polyline");
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] {
+            h.point(x, y, 0.0);
+        }
+        h.enter();
+        let id = h.doc.objects().last().unwrap().id;
+        h.doc.clear_selection();
+        h.doc.select(id, true);
+        h.start("ExtrudeCrv");
+        h.number(height);
+        let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("not a polysurface") };
+        b.exact = None;
+        Geometry::Brep(b)
+    };
+    let low = prism(&mut h, -4.856001993885995, -5.01346063893786, 9.395997326953326, 10.898998621115526, 15.21563364309259);
+    let tall = prism(&mut h, -8.203244566389124, 2.9427689910888333, 2.2699976665336647, 14.835873793632897, 19.858461052644998);
     let vol = |g: &Geometry| -> f64 {
         let Geometry::Brep(b) = g else { panic!("not a polysurface") };
         let m = b.tessellate(8, 8);
         (0..m.triangle_count()).map(|k| { let (p, q, r) = m.triangle(k); p.dot(q.cross(r)) / 6.0 }).sum()
     };
-    let (low, tall) = (&solids[0], &solids[1]);
-    let (vl, vt) = (vol(low), vol(tall));
+    let (vl, vt) = (vol(&low), vol(&tall));
     // the footprints overlap in x -4.856..2.270, y 2.943..10.899, up to the low prism's height
     let common = 7.126_003 * 7.955_999 * 15.215_634;
-    let r = super::misc4::boolean_geometry_checked(tall, low, tri_geom::mesh_csg::BooleanOp::Difference).expect("tall minus low");
+    let r = super::misc4::boolean_geometry_checked(&tall, &low, tri_geom::mesh_csg::BooleanOp::Difference).expect("tall minus low");
     assert!((vol(&r) - (vt - common)).abs() < 0.5, "{} vs {}", vol(&r), vt - common);
-    let r = super::misc4::boolean_geometry_checked(low, tall, tri_geom::mesh_csg::BooleanOp::Difference).expect("low minus tall");
+    let r = super::misc4::boolean_geometry_checked(&low, &tall, tri_geom::mesh_csg::BooleanOp::Difference).expect("low minus tall");
     assert!((vol(&r) - (vl - common)).abs() < 0.5, "{} vs {}", vol(&r), vl - common);
 }
 
-/// Every command that asks for a height shows a ghost in a perspective view: the cursor means a
-/// point along the construction plane's normal through the command's base.
 #[test]
 fn height_prompts_have_a_distance_axis() {
     #[allow(clippy::type_complexity)]
@@ -3353,4 +3364,55 @@ fn height_prompts_have_a_distance_axis() {
         let axis = h.runner.distance_axis(&h.doc, DVec3::Z);
         assert!(axis.is_some_and(|(_, d)| (d.dot(DVec3::Z) - 1.0).abs() < 1e-9), "{name}: no axis at '{prompt}'");
     }
+}
+
+/// ExtrudeCrv of a polygon is an exact solid, so a Boolean and then a MakeHole stay on the solid
+/// kernel: clean faces (no sampled trims), a true cylinder in the hole.
+#[test]
+fn extruded_prisms_boolean_and_makehole_stay_exact() {
+    let mut h = Harness::new();
+    let rect = |h: &mut Harness, x0: f64, y0: f64, x1: f64, y1: f64, z: f64| {
+        h.start("Polyline");
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] {
+            h.point(x, y, z);
+        }
+        h.enter();
+        let id = h.doc.objects().last().unwrap().id;
+        h.doc.clear_selection();
+        h.doc.select(id, true);
+    };
+    rect(&mut h, -4.856, -5.013, 9.396, 10.899, 0.0);
+    h.start("ExtrudeCrv");
+    h.number(15.2156);
+    let low = h.doc.objects().last().unwrap().id;
+    rect(&mut h, -8.203, 2.943, 2.27, 14.836, 0.0);
+    h.start("ExtrudeCrv");
+    h.number(19.8585);
+    let tall = h.doc.objects().last().unwrap().id;
+    for id in [low, tall] {
+        let Geometry::Brep(b) = &h.doc.get(id).unwrap().geometry else { panic!("not a polysurface") };
+        assert!(b.exact.is_some(), "an extruded prism carries an exact body");
+    }
+    h.doc.clear_selection();
+    h.start("BooleanDifference");
+    h.objects(vec![tall]);
+    h.objects(vec![low]);
+    let result = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+    let Geometry::Brep(b) = &h.doc.get(result).unwrap().geometry else { unreachable!() };
+    assert!(b.exact.is_some(), "the Boolean ran on the solid kernel; log: {:?}", h.log);
+    let planar_only = b.faces.iter().all(|f| f.loops.iter().all(|l| l.len() < 40));
+    assert!(planar_only, "no sampled trims on a polygon solid: {:?}", b.faces.iter().map(|f| f.loops.iter().map(|l| l.len()).collect::<Vec<_>>()).collect::<Vec<_>>());
+    // a hole through the thick part
+    h.start("Circle");
+    h.point(-6.5, 8.0, 0.0);
+    h.number(0.8);
+    let circle = h.doc.objects().last().unwrap().id;
+    h.doc.clear_selection();
+    h.doc.select(circle, true);
+    h.start("MakeHole");
+    h.ctx(|r, c| r.feed(Input::Pick(result, DVec3::new(-6.5, 8.0, 19.8585)), c));
+    let Geometry::Brep(b) = &h.doc.get(result).unwrap().geometry else { panic!("lost the solid: {:?}", h.log) };
+    assert!(b.exact.is_some(), "the hole was cut on the solid kernel; log: {:?}", h.log);
+    assert!(b.faces.iter().any(|f| f.surface.degree_u == 2 || f.surface.degree_v == 2), "a true cylinder wall: {:?}", b.faces.iter().map(|f| (f.surface.degree_u, f.surface.degree_v, f.surface.count_u, f.surface.count_v, f.loops.iter().map(|l| l.len()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    assert!(b.faces.iter().all(|f| f.loops.iter().all(|l| l.len() < 700)), "hole trims are not sampled by the thousand");
 }
