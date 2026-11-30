@@ -35,6 +35,8 @@ before tagging a release, rename "Unreleased" to the version and date (see
 * Opening a file that cannot be imported leaves the open model alone; an autosave that cannot be
   read is not deleted; autosave file names carry a hash of the full path, so two models with one
   name no longer share an autosave.
+  The first Save of a new model removes its autosave on every system (the name used to change
+  once the file existed).
 * The undo stack is also limited to about 1 GiB, not only to 200 steps.
 * Damaged or hostile files: `.tri` geometry with inconsistent counts or indices is refused, layers
   are repaired, a block that contains itself stops at a fixed depth, zip entries are bounds

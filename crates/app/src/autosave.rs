@@ -20,7 +20,9 @@ pub fn path_in(dir: &Path, doc_path: Option<&Path>) -> PathBuf {
     let name = match doc_path {
         Some(p) => {
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            // not canonicalize: its answer changes once the file exists (a `\\?\` prefix on Windows,
+            // resolved symlinks elsewhere), and the first Save would then look for another autosave
+            let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
             // FNV-1a: the same path always gives the same name
             let hash = full.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
             format!("{stem}-{:08x}", hash & 0xffff_ffff)
