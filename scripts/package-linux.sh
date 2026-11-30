@@ -29,6 +29,9 @@ install -m755 target/release/triceratops "$APPDIR/usr/bin/triceratops"
 strip "$APPDIR/usr/bin/triceratops" || true
 install -m644 packaging/linux/triceratops.desktop "$APPDIR/usr/share/applications/"
 install -m644 packaging/linux/triceratops.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/"
+mkdir -p "$APPDIR/usr/share/licenses/triceratops"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APPDIR/usr/share/licenses/triceratops/"
+cp licenses/* "$APPDIR/usr/share/licenses/triceratops/"
 cp packaging/linux/triceratops.desktop packaging/linux/triceratops.png "$APPDIR/"
 ln -sf triceratops.png "$APPDIR/.DirIcon"
 cat > "$APPDIR/AppRun" <<'APPRUN'

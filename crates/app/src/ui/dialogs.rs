@@ -4,6 +4,20 @@ use egui::{Color32, RichText};
 
 use crate::app::{App, LOFT_STYLES};
 
+/// A dialog window: a generous inner margin, so the content does not touch the frame.
+fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>) -> egui::Window<'a> {
+    egui::Window::new(title).frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(16)))
+}
+
+/// Looser spacing inside a dialog: taller buttons and fields, more air between rows.
+fn roomy(ui: &mut egui::Ui) {
+    let sp = ui.spacing_mut();
+    sp.item_spacing = egui::vec2(10.0, 8.0);
+    sp.button_padding = egui::vec2(14.0, 6.0);
+    sp.interact_size.y = 28.0;
+    sp.combo_height = sp.combo_height.max(300.0);
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     loft_dialog(app, ctx);
     options(app, ctx);
@@ -46,7 +60,8 @@ fn update_dialog(app: &mut App, ctx: &egui::Context) {
     let mut restart: Option<std::path::PathBuf> = None;
     let mut page: Option<String> = None;
     let install = Install::detect();
-    egui::Window::new("Software update").collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    window(ctx, "Software update").collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        roomy(ui);
         if let Some(o) = &app.update.offer {
             ui.label(RichText::new(format!("Triceratops {} is available (you have {}).", o.version, crate::update::current())).strong());
             ui.add_space(6.0);
@@ -169,7 +184,8 @@ fn recovery(app: &mut App, ctx: &egui::Context) {
     let mut open: Option<std::path::PathBuf> = None;
     let mut delete: Option<usize> = None;
     let mut later = false;
-    egui::Window::new("Recover autosaved models").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    window(ctx, "Recover autosaved models").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        roomy(ui);
         ui.label("Triceratops did not close normally. These models were autosaved:");
         ui.add_space(6.0);
         egui::Grid::new("recovery").spacing([12.0, 6.0]).show(ui, |ui| {
@@ -214,7 +230,8 @@ fn save_prompt(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut answer: Option<crate::app::SaveAnswer> = None;
-    egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    window(ctx, "Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        roomy(ui);
         ui.label(format!("Save changes to {}?", app.doc.title()));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -242,7 +259,8 @@ fn loft_dialog(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut result: Option<bool> = None;
-    egui::Window::new("Loft Options").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    window(ctx, "Loft Options").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        roomy(ui);
         let d = app.loft_dialog.as_mut().unwrap();
         ui.horizontal(|ui| {
             ui.label("Style");
@@ -293,7 +311,8 @@ fn options(app: &mut App, ctx: &egui::Context) {
     let Some(page) = app.options_page.clone() else { return };
     let mut open = true;
     let mut new_page = page.clone();
-    egui::Window::new("Triceratops Options").open(&mut open).default_width(620.0).default_height(420.0).show(ctx, |ui| {
+    window(ctx, "Triceratops Options").open(&mut open).default_width(620.0).default_height(420.0).show(ctx, |ui| {
+        roomy(ui);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(150.0);
@@ -439,7 +458,7 @@ fn options(app: &mut App, ctx: &egui::Context) {
                     ui.label(RichText::new("Colors").strong());
                     egui::Grid::new("colors").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         let c = &mut app.colors;
-                        let rows: [(&str, &mut [u8; 3]); 15] = [
+                        let rows: [(&str, &mut [u8; 3]); 16] = [
                             ("Background", &mut c.background),
                             ("Major grid line", &mut c.major_grid),
                             ("Minor grid line", &mut c.minor_grid),
@@ -450,6 +469,7 @@ fn options(app: &mut App, ctx: &egui::Context) {
                             ("World axes icon Y", &mut c.world_y),
                             ("World axes icon Z", &mut c.world_z),
                             ("Selected objects", &mut c.selected),
+                            ("Selected solids that are not exact", &mut c.selected_inexact),
                             ("Locked objects", &mut c.locked),
                             ("Feedback", &mut c.feedback),
                             ("Tracking lines", &mut c.tracking),
@@ -505,7 +525,8 @@ fn docprops(app: &mut App, ctx: &egui::Context) {
     let Some(page) = app.docprops_page.clone() else { return };
     let mut open = true;
     let mut new_page = page.clone();
-    egui::Window::new("Document Properties").open(&mut open).default_width(560.0).default_height(380.0).show(ctx, |ui| {
+    window(ctx, "Document Properties").open(&mut open).default_width(560.0).default_height(380.0).show(ctx, |ui| {
+        roomy(ui);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(140.0);
@@ -582,7 +603,8 @@ fn command_history(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Command History").open(&mut open).default_width(640.0).default_height(400.0).show(ctx, |ui| {
+    window(ctx, "Command History").open(&mut open).default_width(640.0).default_height(400.0).show(ctx, |ui| {
+        roomy(ui);
         ui.horizontal(|ui| {
             if ui.button("Clear").clicked() {
                 app.log.clear();
@@ -606,7 +628,8 @@ fn help_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Triceratops Help").open(&mut open).default_width(520.0).default_height(420.0).show(ctx, |ui| {
+    window(ctx, "Triceratops Help").open(&mut open).default_width(520.0).default_height(420.0).show(ctx, |ui| {
+        roomy(ui);
         let name = app.runner.name().map(|s| s.to_string()).or_else(|| app.runner.last_command.clone());
         if let Some(info) = name.as_deref().and_then(crate::commands::command_info) {
             ui.label(RichText::new(info.name).strong().size(18.0));
@@ -632,7 +655,8 @@ fn help_window(app: &mut App, ctx: &egui::Context) {
 fn message_box(app: &mut App, ctx: &egui::Context) {
     let Some(msg) = app.message_box.clone() else { return };
     let mut close = false;
-    egui::Window::new("Triceratops").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+    window(ctx, "Triceratops").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        roomy(ui);
         ui.label(msg);
         ui.add_space(8.0);
         if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {

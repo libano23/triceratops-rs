@@ -194,15 +194,37 @@ pub fn round_edge(faces: &[Face], pick: DVec3, amount: f64, chamfer: bool) -> Re
     Ok(out)
 }
 
+/// The rounded solids of the last preview, with what they were made from (the preview runs every
+/// frame; the kernel only when the picks or the size change).
+type RoundPreview = Option<((Vec<(ObjectId, [u64; 3])>, u64), Vec<Brep>)>;
+
 pub struct EdgeRoundCmd {
     chamfer: bool,
     picks: Vec<(ObjectId, DVec3)>,
     amount: f64,
+    cache: std::cell::RefCell<RoundPreview>,
 }
 
 impl EdgeRoundCmd {
+    /// Each picked solid with its picked edges rounded by the kernel (nothing for a solid it refuses).
+    #[cfg(feature = "kernel-solidcore")]
+    fn kernel_preview(&self, doc: &Document) -> Vec<Brep> {
+        let mut ids: Vec<ObjectId> = self.picks.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let kind = if self.chamfer { tri_kernel::RoundKind::Chamfer } else { tri_kernel::RoundKind::Fillet };
+        ids.into_iter()
+            .filter_map(|id| {
+                let Some(Geometry::Brep(b)) = doc.get(id).map(|o| &o.geometry) else { return None };
+                let solid = tri_kernel::Solid::from_exact(b)?;
+                let points: Vec<DVec3> = self.picks.iter().filter(|(i, _)| *i == id).map(|(_, p)| *p).collect();
+                solid.round_edges(kind, &points, self.amount).ok()?.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE * 10.0).ok()
+            })
+            .collect()
+    }
+
     pub fn new(chamfer: bool) -> Self {
-        Self { chamfer, picks: Vec::new(), amount: 1.0 }
+        Self { chamfer, picks: Vec::new(), amount: 1.0, cache: std::cell::RefCell::new(None) }
     }
     fn label(&self) -> &'static str {
         if self.chamfer {
@@ -248,6 +270,37 @@ impl Command for EdgeRoundCmd {
                 ctx.doc.begin_undo(self.label());
                 let mut done = 0;
                 let picks = self.picks.clone();
+                // an exact solid is rounded by the solid kernel: true fillets on any edge it can name
+                #[cfg(feature = "kernel-solidcore")]
+                let mut picks = picks;
+                #[cfg(feature = "kernel-solidcore")]
+                {
+                    let mut ids: Vec<ObjectId> = picks.iter().map(|(id, _)| *id).collect();
+                    ids.dedup();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    for id in ids {
+                        let Some(Geometry::Brep(b)) = ctx.doc.get(id).map(|o| o.geometry.clone()) else { continue };
+                        if !b.closed {
+                            continue;
+                        }
+                        let kind = if self.chamfer { tri_kernel::RoundKind::Chamfer } else { tri_kernel::RoundKind::Fillet };
+                        let points: Vec<DVec3> = picks.iter().filter(|(i, _)| *i == id).map(|(_, p)| *p).collect();
+                        let rounded = super::misc4::exact_operand(&b).and_then(|e| tri_kernel::Solid::from_exact(&e).ok_or_else(|| "not exact".to_string())).and_then(|s| s.round_edges(kind, &points, self.amount).map_err(|e| e.to_string())).and_then(|s| s.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE).map_err(|e| e.to_string()));
+                        match rounded {
+                            Ok(brep) => {
+                                ctx.doc.replace_geometry(id, Geometry::Brep(brep));
+                                done += 1;
+                                picks.retain(|(i, _)| *i != id);
+                            }
+                            Err(e) => {
+                                // a legacy rounding would not be an exact solid: no fallback for a solid
+                                picks.retain(|(i, _)| *i != id);
+                                ctx.log(format!("{}: {e}", self.label()));
+                            }
+                        }
+                    }
+                }
                 for (id, p) in picks {
                     let Some(faces) = faces_of(ctx.doc, id) else { continue };
                     match round_edge(&faces, p, self.amount, self.chamfer) {
@@ -269,6 +322,19 @@ impl Command for EdgeRoundCmd {
         }
     }
     fn preview(&self, _cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {
+        // an exact solid is shown as the kernel will make it
+        #[cfg(feature = "kernel-solidcore")]
+        {
+            let key = (self.picks.iter().map(|(id, p)| (*id, [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])).collect::<Vec<_>>(), self.amount.to_bits());
+            let mut cache = self.cache.borrow_mut();
+            if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+                *cache = Some((key, self.kernel_preview(doc)));
+            }
+            let shown = &cache.as_ref().expect("just set").1;
+            if !shown.is_empty() {
+                return shown.iter().cloned().map(Preview::Brep).collect();
+            }
+        }
         let mut out = Vec::new();
         for (id, p) in &self.picks {
             if let Some(faces) = faces_of(doc, *id) {
@@ -293,7 +359,7 @@ fn edge_samples(face: &Face, pick: DVec3, n: usize) -> Option<(Vec<DVec3>, Vec<D
     let best = curves.into_iter().min_by(|a, b| {
         let da = (a.point_at(a.closest_parameter(pick)) - pick).length();
         let db = (b.point_at(b.closest_parameter(pick)) - pick).length();
-        da.partial_cmp(&db).unwrap()
+        da.total_cmp(&db)
     })?;
     let (t0, t1) = best.domain();
     let mut pts = Vec::with_capacity(n + 1);

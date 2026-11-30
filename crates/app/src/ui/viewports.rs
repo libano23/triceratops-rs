@@ -421,7 +421,7 @@ fn selection_menu(app: &mut App, ctx: &egui::Context) {
                     Some(n) => format!("{} \"{}\"", o.geometry.kind(), n),
                     None => o.geometry.kind().to_string(),
                 };
-                let r = ui.selectable_label(menu.hovered == Some(*id), label);
+                let r = ui.selectable_label(false, label);
                 if r.hovered() {
                     hovered = Some(*id);
                 }
@@ -435,9 +435,10 @@ fn selection_menu(app: &mut App, ctx: &egui::Context) {
             }
         });
     });
-    if let Some(h) = hovered {
-        if let Some(m) = &mut app.selection_menu {
-            m.hovered = Some(h);
+    if let Some(m) = &mut app.selection_menu {
+        if m.hovered != hovered {
+            m.hovered = hovered;
+            ctx.request_repaint();
         }
     }
     let outside = ctx.input(|i| i.pointer.any_pressed()) && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| area.response.rect.expand(4.0).contains(p)));

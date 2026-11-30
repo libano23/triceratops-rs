@@ -5,7 +5,86 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
-## Unreleased
+## 0.6.0 - 2026-11-30
+
+### Changed
+
+* Dialogs and menus are less cramped: windows have a wider margin, rounder corners and a soft
+  shadow, their rows and buttons are taller with more space between them, drop-down menus have
+  roomier items, and the menu bar titles sit further apart.
+
+### No solid that is not exact
+
+* A command that would make or close a solid the solid kernel cannot represent is refused and
+  undone, with the reason in the log; no solid without an exact body is made any more. Threads
+  (a closed section swept along a helix: Sweep1, Locust's Extrude Along Curve) are the kernel's
+  exact screw, capped, and Pipe along a line or a circular arc is an exact cylinder or turned
+  circle. Lofts capped or joined into solids, capped revolves and sweeps, ExtrudeSrf and
+  OffsetSrf of curved surfaces, and solids with free-form faces read from a file are exact
+  solids too: their faces keep their surfaces and their trims become exact edges (the surface's
+  own iso-curve where a trim runs along one, else a line or a fitted cubic), put together by the
+  kernel. Solids read from a file that cannot be rebuilt are kept and listed.
+
+### Security and data safety
+
+* MCP assistants can no longer run programs or scripts (`Run`, `RunPythonScript`, `LoadScript`,
+  `RunScript`, `ReadCommandFile`), save or export files (`Save*`, `Export*`, `IncrementalSave`) or
+  change the working folder; the README said so for Save but it was not true.
+* Saving writes a temporary file and renames it over the target, so a crash cannot leave a
+  truncated model. `Save` keeps `.3dm` or `.tri` and turns any other extension into `.3dm`.
+* Opening a file that cannot be imported leaves the open model alone; an autosave that cannot be
+  read is not deleted; autosave file names carry a hash of the full path, so two models with one
+  name no longer share an autosave.
+  The first Save of a new model removes its autosave on every system (the name used to change
+  once the file existed).
+* The undo stack is also limited to about 1 GiB, not only to 200 steps.
+* Damaged or hostile files: `.tri` geometry with inconsistent counts or indices is refused, layers
+  are repaired, a block that contains itself stops at a fixed depth, zip entries are bounds
+  checked and capped, mesh headers cannot pre-allocate gigabytes, the `.3dm` reader checks every
+  pointer and length the C library hands it, and NaN no longer panics a sort.
+* Licences: `THIRD_PARTY_NOTICES.md` and `licenses/` ship in the AppImage and the Windows zip;
+  cadcraft is pinned to a revision.
+
+### Fixed
+
+* Curved faces cut obliquely (the mitres of a fillet, a long strip of cylinder) were shown with
+  long flat triangles joining their two ends: ragged, segmented mitres, up to 7% of the area missing
+  and faces that seemed to vanish as the view turned. The display mesh now keeps its samples
+  evenly spread in both directions.
+* ExtrudeSrf: a clicked distance point is measured along the extrusion direction, as the
+  preview shows it; it used to read the point's z, which is 0 on a construction plane, so the
+  command was cancelled after a correct preview. It also drags in Perspective.
+* FilletEdge and ChamferEdge preview the solid the kernel will make, not an 8-segment arc.
+* The definition curve of a hole (MakeHole, RoundHole) is no longer locked, so it can be selected
+  again; MoveHole, CopyHole and the other hole commands pick it. A curve already locked by an
+  older version can be unlocked with Unlock.
+* Solids without an exact body are rebuilt on the solid kernel: when a `.3dm` file, a `.tri` file
+  or an import is opened, when a command makes one, and as the operands of a Boolean. Works for
+  polyhedra (a pyramid, a truncated pyramid), solids of revolution (cones, truncated cones, capped
+  revolves) and every polysurface whose walls all run along one axis (prisms, prisms with holes, stacked and
+  cut prisms, which is what ExtrudeCrv, MakeHole and the Booleans of those gave): each layer's
+  section is read from the walls (lines, arcs and NURBS pieces, not the sampled trims) and
+  extruded by the kernel; any other closed polysurface of trimmed faces is rebuilt from its
+  faces' surfaces with exact edges. A solid the kernel cannot rebuild stays as it is and is listed; a command that would
+  make one is refused.
+* ExtrudeCrv of a closed planar curve makes an exact solid (it was a plain polysurface), so the
+  Booleans and MakeHole on it run on the solid kernel: clean faces, a true cylinder in the hole and
+  an exact STEP export, instead of the surface Boolean's sampled trims and spurious faces.
+* Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
+  axis): intersection curves that stopped short of the face edge left the result open. Failures in
+  a 40-case sweep went from 9 to 3.
+* Trimmed curved faces (the wall of a prism with a notch cut into it) were tessellated with
+  triangles over the cut-away part, so the Boolean result looked deformed and its volume was off.
+  Triangles also no longer straddle a crease of the surface.
+* A selection menu's hovered candidate is highlighted in the viewport (the scene was not redrawn
+  when only the hover changed).
+* Command previews show through shaded objects (they were hidden in the Perspective view).
+* ExtrudeCrv: dragging the distance in the Perspective view follows the cursor along the extrusion
+  axis; it used to read 0 unless the cursor snapped to something off the construction plane.
+* Right click no longer repeats Undo or Redo.
+* Blender theme: black (the default layer colour) is drawn lilac instead of black, and the
+  regions touch each other like in the other themes.
+* Help > About shows the real version.
 
 ## 0.5.2 - 2026-11-27
 

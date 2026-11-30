@@ -49,7 +49,7 @@ fn invert(mut m: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
     let n = m.len();
     let mut inv: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
     for col in 0..n {
-        let piv = (col..n).max_by(|a, b| m[*a][col].abs().partial_cmp(&m[*b][col].abs()).unwrap()).unwrap();
+        let piv = (col..n).max_by(|a, b| m[*a][col].abs().total_cmp(&m[*b][col].abs())).unwrap();
         m.swap(col, piv);
         inv.swap(col, piv);
         let d = m[col][col];
@@ -325,7 +325,7 @@ pub fn import(doc: &mut Document, path: &Path) -> Result<usize> {
                     let Some(&ord) = f.get(p) else { break };
                     let ord = ord as usize;
                     p += 1;
-                    if p + ord * 3 > f.len() {
+                    if ord.checked_mul(3).and_then(|n| n.checked_add(p)).is_none_or(|end| end > f.len()) {
                         break;
                     }
                     let coef: Vec<DVec3> = (0..ord).map(|i| DVec3::new(f[p + i], f[p + ord + i], f[p + 2 * ord + i])).collect();
@@ -354,7 +354,7 @@ pub fn import(doc: &mut Document, path: &Path) -> Result<usize> {
                     let (Some(&ou), Some(&ov)) = (f.get(p), f.get(p + 1)) else { break };
                     let (ou, ov) = (ou as usize, ov as usize);
                     p += 2;
-                    if p + ou * ov * 3 > f.len() {
+                    if ou.checked_mul(ov).and_then(|n| n.checked_mul(3)).and_then(|n| n.checked_add(p)).is_none_or(|end| end > f.len()) {
                         break;
                     }
                     let mut coef = vec![vec![DVec3::ZERO; ov]; ou];

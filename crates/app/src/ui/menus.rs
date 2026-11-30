@@ -20,8 +20,18 @@ fn item(ui: &mut egui::Ui, app: &mut App, label: &str, cmd: &'static str) {
     }
 }
 
+/// Roomier rows for the items of a drop-down menu: the bar and the toolbars keep their density.
+fn roomy(ui: &mut egui::Ui) {
+    let sp = ui.spacing_mut();
+    sp.button_padding = egui::vec2(12.0, 5.0);
+    sp.item_spacing.y = 2.0;
+    sp.interact_size.y = 26.0;
+    sp.menu_width = sp.menu_width.max(190.0);
+}
+
 /// Render a static menu tree (see `menu_tree`).
 fn tree(ui: &mut egui::Ui, app: &mut App, nodes: &[menu_tree::Node]) {
+    roomy(ui);
     for n in nodes {
         match n {
             menu_tree::Node::Item(label, cmd) => item(ui, app, label, cmd),
@@ -49,6 +59,9 @@ fn items(ui: &mut egui::Ui, app: &mut App, entries: &[Entry]) {
 pub fn menu_bar(app: &mut App, root: &mut egui::Ui) {
     egui::Panel::top("menu").frame(app.theme.header_frame()).show(root, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
+            // the bar's own titles sit a little apart
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
             ui.menu_button("File", |ui| tree(ui, app, menu_tree::FILE));
             ui.menu_button("Edit", |ui| tree(ui, app, menu_tree::EDIT));
             ui.menu_button("View", |ui| {
@@ -184,7 +197,7 @@ pub fn menu_bar(app: &mut App, root: &mut egui::Ui) {
                 }
                 ui.separator();
                 if ui.button("About triceratops").clicked() {
-                    app.message_box = Some("triceratops 0.1 — a Rust re-implementation of the Triceratops interface and NURBS modeling workflow.".into());
+                    app.message_box = Some(crate::app::about_text());
                     ui.close();
                 }
             });

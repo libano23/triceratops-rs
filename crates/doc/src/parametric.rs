@@ -353,11 +353,11 @@ impl Document {
                 let tol = c.bounding_box().diagonal().max(1e-6) * 0.15;
                 if c.degree == 1 && c.control_points.len() > 2 {
                     let n = if c.is_closed() { c.control_points.len() - 1 } else { c.control_points.len() };
-                    let (vi, dv) = (0..n).map(|i| (i, (c.control_points[i] - p).length())).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap();
+                    let (vi, dv) = (0..n).map(|i| (i, (c.control_points[i] - p).length())).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
                     if want_point || dv < tol {
                         return format!("v{vi}");
                     }
-                    let (si, _) = (0..if c.is_closed() { n } else { n - 1 }).map(|i| { let a = c.control_points[i]; let b = c.control_points[(i + 1) % n]; let ab = b - a; let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0); (i, (a + ab * t - p).length()) }).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap();
+                    let (si, _) = (0..if c.is_closed() { n } else { n - 1 }).map(|i| { let a = c.control_points[i]; let b = c.control_points[(i + 1) % n]; let ab = b - a; let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0); (i, (a + ab * t - p).length()) }).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
                     return format!("seg{si}");
                 }
                 if tri_geom::curve_ops::arc_center(c).is_some() && c.degree > 1 {

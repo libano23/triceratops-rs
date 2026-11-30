@@ -6,7 +6,7 @@ the [README](../README.md).
 ## Native .3dm files
 
 `File > Open / Save / Import / Export` read and write Triceratops `.3dm` archives through
-openNURBS 8 (vendored in `third_party/opennurbs`, MIT, built by `crates/on3dm`
+openNURBS 8 (vendored in `third_party/opennurbs`, its own McNeel licence, built by `crates/on3dm`
 with CMake on the first `cargo build`): points, NURBS curves and surfaces,
 polysurfaces with trims and shared topology (closed solids stay solids), meshes,
 layers, object names/colours, units, tolerance, notes, block definitions and
@@ -55,7 +55,7 @@ cylinders/cones are capped, `Cap` closes planar openings and `PlanarSrf`
 builds trimmed planar faces with holes. The Properties panel and `What`
 report "open curve", "closed surface", "closed solid polysurface", ...
 
-All 1069 reference command names are registered and every one of them does
+All 1070 reference command names are registered and every one of them does
 something: modelling commands create or edit geometry, UI commands drive the
 interface, and features that have no Linux/triceratops equivalent (Grasshopper,
 licensing, digitizers, texture mapping, layouts, plug-ins, lights, materials)
@@ -64,8 +64,8 @@ print a one-line message that names the closest triceratops alternative.
 Commands (Triceratops prompts and options): Point(s), Line, Lines, Polyline,
 Rectangle, Circle, Arc, Arc3Pt, Ellipse, Polygon, Curve, InterpCrv, SrfPt,
 Plane, PlanarSrf, Box, Sphere, Cylinder, Cone, Torus, ExtrudeCrv, ExtrudeSrf,
-Revolve, Loft, Cap, OffsetSrf, BooleanUnion/Difference/Intersection (mesh
-based), Trim, Split, Extend, Fillet, Chamfer, Offset, Rebuild, Divide,
+Revolve, Loft, Cap, OffsetSrf, BooleanUnion/Difference/Intersection (exact
+solids on the solidcore kernel, the surface Boolean otherwise), Trim, Split, Extend, Fillet, Chamfer, Offset, Rebuild, Divide,
 Intersect, Join, Explode, PointsOn/PointsOff (drag control points), Delete,
 Undo, Redo, Move, Copy, Rotate, Scale, Scale1D, Scale2D, Mirror, Hide, Show,
 Lock, Unlock, Flip/Dir, Sel*, Layer, ChangeLayer, Properties, What, Distance,
@@ -181,8 +181,8 @@ produce **NURBS polysurfaces**: the CSG runs on the face tessellations with face
 surface parameters, and every surviving piece becomes the original surface trimmed by the
 (u, v) outline of that piece, so a box minus a cylinder keeps its planar faces and the
 cylindrical wall as exact surfaces. Mesh inputs still give meshes (`MeshBoolean*`), and the
-Boolean fails with a message rather than returning meshes. Intersection edges are exact to the
-absolute tolerance (0.001 by default): every edge vertex is projected onto both surfaces by
+Boolean fails with a message rather than returning meshes. Intersection edges are exact to a fixed
+tolerance of 0.001 model units (the document's absolute tolerance is not used by the Boolean): every edge vertex is projected onto both surfaces by
 alternating Newton closest-point iterations, the two faces sharing an edge get the same
 vertices, and edges are densified until the chords deviate less than the tolerance. `Shell`
 offsets the planes of planar-faced solids and opens the picked faces with the NURBS Boolean;

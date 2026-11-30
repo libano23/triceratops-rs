@@ -49,3 +49,8 @@ top of `CHANGELOG.md` for the next changes.
 
 The social preview image (`site/assets/social-preview.png`, new logo since 0.3.0) can
 only be uploaded by hand in the repository's Settings › General › Social preview.
+
+## Third-party licences
+
+When a dependency is added or changes licence, update `THIRD_PARTY_NOTICES.md` and the texts in
+`licenses/`; the packaging scripts copy both into the AppImage and the Windows zip.

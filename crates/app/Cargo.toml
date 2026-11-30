@@ -30,8 +30,8 @@ egui-winit = "0.37"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rfd = "0.15"
-cadcraft-fonts = { git = "https://github.com/storytold/cadcraft", package = "cadcraft-fonts" }
-cadcraft-geom = { git = "https://github.com/storytold/cadcraft", package = "cadcraft-geom" }
+cadcraft-fonts = { git = "https://github.com/storytold/cadcraft", rev = "59631c8d4f9ffe6c08c5c2065ea17504e53bf821", package = "cadcraft-fonts" }
+cadcraft-geom = { git = "https://github.com/storytold/cadcraft", rev = "59631c8d4f9ffe6c08c5c2065ea17504e53bf821", package = "cadcraft-geom" }
 serde = { workspace = true, features = ["derive"] }
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }

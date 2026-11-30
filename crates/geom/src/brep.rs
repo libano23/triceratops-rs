@@ -160,7 +160,7 @@ impl Face {
         let lv = len_of(&s.isocurve_u((u0 + u1) * 0.5));
         let metric = |p: DVec2| DVec2::new((p.x - u0) / du * lu, (p.y - v0) / dv * lv);
         let loops_m: Vec<Vec<DVec2>> = loops.iter().map(|l| l.iter().map(|p| metric(*p)).collect()).collect();
-        let mut pts: Vec<DVec2> = loops.iter().flatten().copied().collect();
+        let mut loops: Vec<Vec<DVec2>> = loops.to_vec();
         // interior grid samples, kept away from the outline so the outline edges stay Delaunay
         let grid_step = {
             let gu = if us.len() > 1 { lu / (us.len() - 1) as f64 } else { lu };
@@ -170,29 +170,87 @@ impl Face {
         // the loops' segments bucketed in space: both tests below look only at nearby ones
         let index = LoopIndex::new(&loops_m, grid_step.max(1e-9));
         let inside = |p: DVec2| index.inside(p);
+        let mut grid: Vec<DVec2> = Vec::new();
         for &u in us {
             for &v in vs {
                 let p = metric(DVec2::new(u, v));
                 if inside(p) && !index.near_outline(p, grid_step) {
-                    pts.push(DVec2::new(u, v));
+                    grid.push(DVec2::new(u, v));
                 }
             }
         }
-        // Delaunay on the metric coordinates, jittered to break the co-circular grid cases
+        // Delaunay on the metric coordinates, jittered to break the co-circular grid cases. It does
+        // not know the outline: an outline edge it left out (a long straight edge between far
+        // apart points) lets triangles cover what the trim cut away, so such an edge gets a
+        // midpoint and the triangulation is redone until every outline edge is in it
         let jitter = |i: usize| -> DVec2 {
             let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let a = ((h >> 11) as f64 / (1u64 << 53) as f64) - 0.5;
             let bq = (((h.rotate_left(29)) >> 11) as f64 / (1u64 << 53) as f64) - 0.5;
             DVec2::new(a, bq) * 1e-6 * lu.max(lv)
         };
-        let pts3: Vec<DVec3> = pts.iter().enumerate().map(|(i, p)| { let m = metric(*p) + jitter(i); DVec3::new(m.x, m.y, 0.0) }).collect();
-        let tri_mesh = crate::mesh_ops::delaunay(&pts3, &Plane::world_xy());
-        let mut tris = Vec::new();
-        for t in tri_mesh.indices.chunks(3) {
-            let (a, b, c) = (metric(pts[t[0] as usize]), metric(pts[t[1] as usize]), metric(pts[t[2] as usize]));
-            let centroid = (a + b + c) / 3.0;
-            if inside(centroid) && (b - a).perp_dot(c - a).abs() > 1e-14 {
-                tris.push([t[0] as usize, t[1] as usize, t[2] as usize]);
+        let mut pts: Vec<DVec2>;
+        let mut tris: Vec<[usize; 3]>;
+        let mut round = 0;
+        loop {
+            pts = loops.iter().flatten().copied().collect();
+            pts.extend(grid.iter().copied());
+            let pts3: Vec<DVec3> = pts.iter().enumerate().map(|(i, p)| { let m = metric(*p) + jitter(i); DVec3::new(m.x, m.y, 0.0) }).collect();
+            let tri_mesh = crate::mesh_ops::delaunay(&pts3, &Plane::world_xy());
+            tris = Vec::new();
+            let mut edges: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+            for t in tri_mesh.indices.chunks(3) {
+                let (a, b, c) = (metric(pts[t[0] as usize]), metric(pts[t[1] as usize]), metric(pts[t[2] as usize]));
+                let centroid = (a + b + c) / 3.0;
+                if inside(centroid) && (b - a).perp_dot(c - a).abs() > 1e-14 {
+                    tris.push([t[0] as usize, t[1] as usize, t[2] as usize]);
+                    for e in 0..3 {
+                        let (i, j) = (t[e] as usize, t[(e + 1) % 3] as usize);
+                        edges.insert((i.min(j), i.max(j)));
+                    }
+                }
+            }
+            round += 1;
+            // the triangles must cover the face and nothing else
+            let area = |l: &[DVec2]| signed_area(&l.iter().map(|p| metric(*p)).collect::<Vec<_>>()).abs();
+            let face_area = area(&loops[0]) - loops.iter().skip(1).map(|l| area(l)).sum::<f64>();
+            let covered: f64 = tris.iter().map(|t| { let (a, b, c) = (metric(pts[t[0]]), metric(pts[t[1]]), metric(pts[t[2]])); (b - a).perp_dot(c - a).abs() / 2.0 }).sum();
+            let mut missing: Vec<(usize, usize)> = Vec::new(); // (loop, edge start)
+            if (covered - face_area).abs() > 1e-4 * face_area.abs().max(1e-12) {
+                let mut base = 0;
+                for (li, l) in loops.iter().enumerate() {
+                    for k in 0..l.len() {
+                        let (i, j) = (base + k, base + (k + 1) % l.len());
+                        if (l[k] - l[(k + 1) % l.len()]).length() > 1e-9 && !edges.contains(&(i.min(j), i.max(j))) {
+                            missing.push((li, k));
+                        }
+                    }
+                    base += l.len();
+                }
+            }
+            if missing.is_empty() || round >= 8 {
+                break;
+            }
+            // insert from the back so the indices of the earlier edges stay valid
+            for &(li, k) in missing.iter().rev() {
+                let l = &mut loops[li];
+                let mid = (l[k] + l[(k + 1) % l.len()]) * 0.5;
+                l.insert(k + 1, mid);
+            }
+        }
+        // a triangle must not straddle a crease of the surface (an interior knot of a degree-1
+        // direction, the corner of a prism's wall): its flat face would cut the corner off
+        for axis in 0..2 {
+            let (knots, degree) = if axis == 0 { (&s.knots_u, s.degree_u) } else { (&s.knots_v, s.degree_v) };
+            let (lo, hi) = if axis == 0 { (u0, u1) } else { (v0, v1) };
+            let mut creases: Vec<f64> = Vec::new();
+            for &k in knots.iter() {
+                if k > lo + 1e-9 && k < hi - 1e-9 && !creases.iter().any(|c| (c - k).abs() < 1e-9) && degree == 1 {
+                    creases.push(k);
+                }
+            }
+            for k in creases {
+                split_triangles_at(&mut pts, &mut tris, axis, k);
             }
         }
         (pts, tris)
@@ -394,6 +452,49 @@ impl Face {
     }
 }
 
+/// Cut every triangle that crosses the parameter line `axis = k` into pieces on either side of it.
+/// The points where an edge meets the line are shared by the triangles on both sides of the edge.
+fn split_triangles_at(pts: &mut Vec<DVec2>, tris: &mut Vec<[usize; 3]>, axis: usize, k: f64) {
+    let at = |p: DVec2| if axis == 0 { p.x } else { p.y };
+    let eps = 1e-9;
+    let mut cuts: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+    let mut out: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
+    for t in tris.iter() {
+        let d: Vec<f64> = t.iter().map(|&i| at(pts[i]) - k).collect();
+        if !(d.iter().any(|x| *x > eps) && d.iter().any(|x| *x < -eps)) {
+            out.push(*t);
+            continue;
+        }
+        // the triangle as a polygon, with a vertex added where an edge crosses the line
+        let mut poly: Vec<usize> = Vec::new();
+        for e in 0..3 {
+            let (i, j) = (t[e], t[(e + 1) % 3]);
+            let (di, dj) = (d[e], d[(e + 1) % 3]);
+            poly.push(i);
+            if (di > eps && dj < -eps) || (di < -eps && dj > eps) {
+                let key = (i.min(j), i.max(j));
+                let m = *cuts.entry(key).or_insert_with(|| {
+                    let (a, b) = (pts[key.0], pts[key.1]);
+                    let (da, db) = (at(a) - k, at(b) - k);
+                    let q = a + (b - a) * (da / (da - db));
+                    let q = if axis == 0 { DVec2::new(k, q.y) } else { DVec2::new(q.x, k) };
+                    pts.push(q);
+                    pts.len() - 1
+                });
+                poly.push(m);
+            }
+        }
+        // the two sides: vertices on the line belong to both
+        for side in [1.0, -1.0] {
+            let part: Vec<usize> = poly.iter().copied().filter(|&i| (at(pts[i]) - k) * side > -eps).collect();
+            for w in 1..part.len().saturating_sub(1) {
+                out.push([part[0], part[w], part[w + 1]]);
+            }
+        }
+    }
+    *tris = out;
+}
+
 fn dedup_consecutive(pts: &mut Vec<DVec2>) {
     pts.dedup_by(|a, b| (*a - *b).length() < 1e-12);
 }
@@ -585,7 +686,7 @@ pub fn split_loop_by_path(poly: &[DVec2], path: &[DVec2]) -> Option<(Vec<DVec2>,
             }
         }
     }
-    crossings.sort_by(|x, y| (x.0, x.1).partial_cmp(&(y.0, y.1)).unwrap());
+    crossings.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     crossings.dedup_by(|x, y| x.0 == y.0 && (x.1 - y.1).abs() < 1e-9);
     if crossings.len() < 2 {
         return None;
@@ -805,7 +906,7 @@ impl Brep {
                         if std::env::var("TRICERATOPS_BOOL_DEBUG").is_ok() {
                             let dself = distance_to_polyline_skipping(s, edge, seg, 1);
                             let (a, bq) = (edge[seg], edge[seg + 1]);
-                            let twin = edge.windows(2).enumerate().filter(|(k, _)| (*k as i64 - seg as i64).abs() > 1).map(|(k, w)| (k, ((w[0] - bq).length() + (w[1] - a).length()).min((w[0] - a).length() + (w[1] - bq).length()))).min_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
+                            let twin = edge.windows(2).enumerate().filter(|(k, _)| (*k as i64 - seg as i64).abs() > 1).map(|(k, w)| (k, ((w[0] - bq).length() + (w[1] - a).length()).min((w[0] - a).length() + (w[1] - bq).length()))).min_by(|x, y| x.1.total_cmp(&y.1));
                             eprintln!("compute_closed: face {fi} edge {ei} seg {seg}/{} sample ({:.3},{:.3},{:.3}) unmatched, tol {:.4}, self-skip distance {:.5}; segment ({:.3},{:.3},{:.3})->({:.3},{:.3},{:.3}) len {:.4}; nearest twin segment {:?}", edge.len(), s.x, s.y, s.z, tol, dself, a.x, a.y, a.z, bq.x, bq.y, bq.z, (bq - a).length(), twin);
                             // neighbours of the segment in the loop
                             for k in seg.saturating_sub(2)..(seg + 3).min(edge.len() - 1) {

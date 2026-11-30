@@ -113,13 +113,13 @@ impl<'a> Projector<'a> {
                 out.push(h);
             }
         }
-        out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+        out.sort_by(|a, b| a.t.total_cmp(&b.t));
         out
     }
 
     /// The hit closest to a reference point on the surface (or along the line).
     pub fn nearest_hit(&self, p: DVec3, reference: DVec3) -> Option<Hit> {
-        self.hits(p).into_iter().min_by(|a, b| (a.point - reference).length().partial_cmp(&(b.point - reference).length()).unwrap())
+        self.hits(p).into_iter().min_by(|a, b| (a.point - reference).length().total_cmp(&(b.point - reference).length()))
     }
 
     /// Newton iteration on S(u, v) - p - t·dir = 0.
@@ -186,7 +186,7 @@ impl<'a> Projector<'a> {
                 params.push(ta + (tb - ta) * k as f64 / n as f64);
             }
         }
-        params.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        params.sort_by(|a, b| a.total_cmp(b));
         params.dedup_by(|a, b| (*a - *b).abs() < 1e-15);
         if params.is_empty() {
             return Vec::new();
@@ -213,7 +213,7 @@ impl<'a> Projector<'a> {
                 let best = hits.iter().enumerate().filter(|(i, h)| !used[*i] && near(&last, h)).min_by(|a, b| {
                     let da = (a.1.u - last.u).abs() / span.x + (a.1.v - last.v).abs() / span.y;
                     let db = (b.1.u - last.u).abs() / span.x + (b.1.v - last.v).abs() / span.y;
-                    da.partial_cmp(&db).unwrap()
+                    da.total_cmp(&db)
                 });
                 match best {
                     Some((i, h)) => {
@@ -309,7 +309,7 @@ impl<'a> Projector<'a> {
     fn subdivide(&self, curve: &NurbsCurve, a: (f64, Hit), b: (f64, Hit), depth: usize, out: &mut Vec<(f64, Hit)>) {
         let tm = (a.0 + b.0) * 0.5;
         let chord_mid = (a.1.point + b.1.point) * 0.5;
-        let hit = self.hits(curve.point_at(tm)).into_iter().filter(|h| (h.point - chord_mid).length() < (a.1.point - b.1.point).length().max(self.tol * 4.0)).min_by(|x, y| (x.point - chord_mid).length().partial_cmp(&(y.point - chord_mid).length()).unwrap());
+        let hit = self.hits(curve.point_at(tm)).into_iter().filter(|h| (h.point - chord_mid).length() < (a.1.point - b.1.point).length().max(self.tol * 4.0)).min_by(|x, y| (x.point - chord_mid).length().total_cmp(&(y.point - chord_mid).length()));
         match hit {
             Some(h) if depth < 12 && (h.point - chord_mid).length() > self.tol => {
                 self.subdivide(curve, a, (tm, h), depth + 1, out);
@@ -335,7 +335,7 @@ impl<'a> Projector<'a> {
         for _ in 0..48 {
             let tm = (inside + outside) * 0.5;
             let hits = self.hits(curve.point_at(tm));
-            match hits.iter().filter(|h| follows(&last, h)).min_by(|a, b| ((a.u - last.u).abs() + (a.v - last.v).abs()).partial_cmp(&((b.u - last.u).abs() + (b.v - last.v).abs())).unwrap()) {
+            match hits.iter().filter(|h| follows(&last, h)).min_by(|a, b| ((a.u - last.u).abs() + (a.v - last.v).abs()).total_cmp(&((b.u - last.u).abs() + (b.v - last.v).abs()))) {
                 Some(h) => {
                     last = *h;
                     inside = tm;
@@ -472,7 +472,7 @@ pub fn split_region(loops: &[Vec<DVec2>], paths: &[Vec<DVec2>]) -> Vec<Vec<Vec<D
         let mut ts = cuts[i].clone();
         ts.push(0.0);
         ts.push(1.0);
-        ts.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        ts.sort_by(|x, y| x.total_cmp(y));
         ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
         for w in ts.windows(2) {
             let p = a.lerp(*b, w[0]);
@@ -519,7 +519,7 @@ pub fn split_region(loops: &[Vec<DVec2>], paths: &[Vec<DVec2>]) -> Vec<Vec<Vec<D
         list.sort_by(|&x, &y| {
             let ax = (nodes[x] - o).y.atan2((nodes[x] - o).x);
             let ay = (nodes[y] - o).y.atan2((nodes[y] - o).x);
-            ax.partial_cmp(&ay).unwrap()
+            ax.total_cmp(&ay)
         });
         list.dedup();
     }
@@ -550,7 +550,7 @@ pub fn split_region(loops: &[Vec<DVec2>], paths: &[Vec<DVec2>]) -> Vec<Vec<Vec<D
                         }
                         r
                     };
-                    cw(x).partial_cmp(&cw(y)).unwrap()
+                    cw(x).total_cmp(&cw(y))
                 });
                 let Some(next) = next else { break };
                 prev = cur;
@@ -606,9 +606,9 @@ pub fn split_region(loops: &[Vec<DVec2>], paths: &[Vec<DVec2>]) -> Vec<Vec<Vec<D
         return vec![loops.to_vec()];
     }
     // the unbounded face is the most negative cycle; the others are holes
-    negative.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    negative.sort_by(|x, y| x.0.total_cmp(&y.0));
     let holes: Vec<Vec<DVec2>> = negative.into_iter().skip(1).map(|(_, c)| c).collect();
-    positive.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    positive.sort_by(|x, y| x.0.total_cmp(&y.0));
     let mut pieces: Vec<Vec<Vec<DVec2>>> = positive.iter().map(|(_, c)| vec![c.clone()]).collect();
     for h in holes {
         // a hole belongs to the smallest piece strictly larger than it that contains a point

@@ -171,6 +171,9 @@ fn download_inner(asset: &Asset, dest: &Path, progress: &dyn Fn(u64), cancel: &A
         if n == 0 {
             break;
         }
+        if total + n as u64 > asset.size {
+            return Err(format!("the download is larger than the {} bytes announced", asset.size));
+        }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
         total += n as u64;

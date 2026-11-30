@@ -1338,7 +1338,7 @@ pub fn sel_edges_of_mesh(kind: &'static str) -> SeqCmd {
             let t = ((*p - pa).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
             (pa + d * t - *p).length()
         };
-        let Some(start) = edges.iter().copied().min_by(|x, y| dist(*x).partial_cmp(&dist(*y)).unwrap()) else { return Step::Cancelled };
+        let Some(start) = edges.iter().copied().min_by(|x, y| dist(*x).total_cmp(&dist(*y))) else { return Step::Cancelled };
         let mut chain = vec![start];
         let mut cur = start;
         for _ in 0..200 {
@@ -1347,7 +1347,7 @@ pub fn sel_edges_of_mesh(kind: &'static str) -> SeqCmd {
                 let e = if e.0 == cur.1 { e } else { (e.1, e.0) };
                 let d = (m.vertices[e.1 as usize] - m.vertices[e.0 as usize]).normalize_or(DVec3::X);
                 (e, d.dot(dir))
-            }).max_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
+            }).max_by(|x, y| x.1.total_cmp(&y.1));
             match next {
                 Some((e, c)) if c > 0.5 => {
                     chain.push(e);

@@ -340,6 +340,33 @@ pub struct UpdateState {
 }
 
 /// Help › About.
+/// The file a save writes: `.3dm` or `.tri` as typed, `.3dm` added to anything else (a model saved
+/// as `part.stl` would otherwise be a JSON file with an STL name). It is added, not swapped in, so
+/// `housing.final` does not become `housing.3dm`, which may be another file.
+pub fn save_path(path: PathBuf) -> PathBuf {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("3dm") | Some(io::NATIVE_EXTENSION) => path,
+        _ => {
+            let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            name.push(".3dm");
+            path.with_file_name(name)
+        }
+    }
+}
+
+/// Commands an assistant (MCP) may not run: they start programs, run scripts or read and write
+/// files, which turns a modelling request (or a prompt injected through object names and notes)
+/// into code or file access on the user's computer.
+pub fn assistant_denied(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "Run", "RunPythonScript", "EditPythonScript", "LoadScript", "RunScript", "ReadCommandFile", "IncrementalSave", "WindowLayout", "SetWorkingFolder", "ExportRuiFile", "Macros",
+        // they write an image to a path, or open a path or address with the system's program, or reload from disk
+        "ViewCaptureToFile", "ScreenCaptureToFile", "Print", "RenderBlowup", "BatchRenderNamedViews", "OpenURL", "RenderOpenRenderImage", "Revert",
+    ];
+    name.starts_with("Save") || name.starts_with("Export") || NAMES.contains(&name)
+}
+
 pub fn about_text() -> String {
     format!("Triceratops {} — NURBS modelling in Rust.\nhttps://github.com/libano23/triceratops-rs", env!("CARGO_PKG_VERSION"))
 }
@@ -711,6 +738,12 @@ pub struct App {
     pub message_box: Option<String>,
     /// Commands are being run for an AI assistant: no modal dialogs, messages go to the log.
     pub assistant_mode: bool,
+    /// The undo depth when the running command started (a command refused afterwards is undone back to it).
+    undo_mark: u64,
+    /// The command that is running or ran last, as typed (the refusal names it; Undo and Redo do not count).
+    command_name: String,
+    /// Closed solids without an exact body when the running command started (a command is judged by what it adds to them).
+    inexact_before: std::collections::HashSet<ObjectId>,
     /// The running command was started by an assistant.
     pub assistant_owns_command: bool,
     /// Script lines waiting for the running job to end, and whether an assistant sent them.
@@ -842,6 +875,9 @@ impl App {
             last_added: Vec::new(),
             message_box: None,
             assistant_mode: false,
+            undo_mark: 0,
+            command_name: String::new(),
+            inexact_before: Default::default(),
             assistant_owns_command: false,
             pending_lines: Vec::new(),
             pending_assistant: false,
@@ -1634,6 +1670,10 @@ impl App {
             self.log.push(msg);
             return;
         }
+        if self.assistant_mode && assistant_denied(name) {
+            self.log.push(format!("{name} is not available to assistants: it runs programs or reads and writes files on this computer."));
+            return;
+        }
         // remember who started it, so an assistant never feeds input into the user's command
         self.assistant_owns_command = self.assistant_mode;
         if self.assistant_mode {
@@ -1644,6 +1684,9 @@ impl App {
         let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
         self.pick_order = self.doc.selected_ids();
         self.constraints = Constraints::default();
+        self.undo_mark = self.doc.undo_mark();
+        self.command_name = name.to_string();
+        self.inexact_before = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none())).map(|o| o.id).collect();
         let name = name.to_string();
         let typed = typed.to_string();
         let pre = self.pick_order.clone();
@@ -1734,6 +1777,11 @@ impl App {
             if r.parents().iter().any(|p| self.doc.get(*p).is_none()) {
                 continue;
             }
+            // a document can say any command in its history: never one that runs programs or touches files
+            if assistant_denied(&r.command) {
+                self.log.push(format!("History of {} skipped: that command is not replayed.", r.command));
+                continue;
+            }
             self.replaying = true;
             let attrs: Vec<tri_doc::Attributes> = r.outputs.iter().filter_map(|id| self.doc.get(*id).map(|o| o.attributes.clone())).collect();
             let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
@@ -1771,6 +1819,19 @@ impl App {
                     o.attributes = a.clone();
                 }
             }
+            // a replayed command is held to the same rule: its solids are rebuilt exact, or reported
+            #[cfg(feature = "kernel-solidcore")]
+            for id in &added {
+                let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
+                if b.closed && b.exact_valid().is_none() {
+                    match tri_kernel::exactify(&b) {
+                        Ok(exact) => {
+                            self.doc.replace_geometry(*id, Geometry::Brep(exact));
+                        }
+                        Err(e) => self.log.push(format!("The update of {} made a solid that is not exact ({e}).", rp.record.command)),
+                    }
+                }
+            }
             if let Some(rec) = self.doc.state.history.records.iter_mut().find(|x| x.id == rp.record.id) {
                 rec.outputs = added;
             }
@@ -1800,6 +1861,12 @@ impl App {
     fn after_command_step(&mut self, before: &[ObjectId]) {
         if !self.runner.is_active() {
             let added: Vec<ObjectId> = self.doc.objects().map(|o| o.id).filter(|id| !before.contains(id)).collect();
+            let inputs: Vec<ObjectId> = self.runner.finished.as_ref().map(|(_, inputs)| inputs.iter().flat_map(|i| match i { Input::Objects(v) => v.clone(), Input::Pick(id, _) => vec![*id], _ => Vec::new() }).collect()).unwrap_or_default();
+            if self.exactify_added(&inputs) {
+                // refused and undone: nothing of the command is left to record or constrain
+                self.runner.finished = None;
+                return;
+            }
             if !added.is_empty() {
                 if self.viewports[self.active].is_page() {
                     let page_name = self.viewports[self.active].name.clone();
@@ -2201,6 +2268,18 @@ impl App {
         }
         if let Some((p, k)) = near_hit {
             return (p, Some(k));
+        }
+
+        // a distance being dragged out: the point of its axis nearest the view ray, which also works
+        // where the ray never meets anything (the Perspective view); end-on views fall through
+        if self.constraints.distance.is_none() && self.constraints.direction.is_none() && self.constraints.angle_deg.is_none() {
+            if let Some((o, d)) = self.runner.distance_axis(&self.doc, cplane.z_axis).filter(|(_, d)| d.length() > 1e-9) {
+                let d = d.normalize();
+                if ray.dir.normalize_or_zero().dot(d).abs() < 0.98 {
+                    let (_, _, p) = ray.closest_to_segment(o - d * 1e6, o + d * 1e6);
+                    return (p, None);
+                }
+            }
         }
 
         // construction plane
@@ -3530,7 +3609,7 @@ impl App {
                     (Some(a), Some(b)) => self.guides.push((a, b)),
                     (Some(a), None) => {
                         // remove the guide nearest to the point
-                        if let Some((i, _)) = self.guides.iter().enumerate().map(|(i, (p, q))| { let d = (*q - *p).normalize_or(DVec3::X); (i, ((a - *p) - d * (a - *p).dot(d)).length()) }).min_by(|x, y| x.1.partial_cmp(&y.1).unwrap()) {
+                        if let Some((i, _)) = self.guides.iter().enumerate().map(|(i, (p, q))| { let d = (*q - *p).normalize_or(DVec3::X); (i, ((a - *p) - d * (a - *p).dot(d)).length()) }).min_by(|x, y| x.1.total_cmp(&y.1)) {
                             self.guides.remove(i);
                         }
                     }
@@ -3756,7 +3835,80 @@ impl App {
         }
     }
 
-    pub fn open_path(&mut self, path: PathBuf) {
+    /// Rebuild the solids of the open model that have no exact body (every solid from a file,
+    /// whatever program wrote it) on the solid kernel. Those the kernel cannot rebuild stay as
+    /// they are and are listed.
+    #[cfg(feature = "kernel-solidcore")]
+    pub fn exactify_solids(&mut self) {
+        let todo: Vec<(ObjectId, tri_geom::Brep)> = self.doc.objects().filter_map(|o| match &o.geometry {
+            Geometry::Brep(b) if b.closed && tri_kernel::Solid::from_exact(b).is_none() => Some((o.id, b.clone())),
+            _ => None,
+        }).collect();
+        if todo.is_empty() {
+            return;
+        }
+        let (mut done, mut failed) = (0, Vec::new());
+        for (id, b) in todo {
+            match tri_kernel::exactify(&b) {
+                Ok(exact) => {
+                    self.doc.replace_geometry(id, Geometry::Brep(exact));
+                    done += 1;
+                }
+                Err(e) => failed.push(format!("#{id}: {e}")),
+            }
+        }
+        self.doc.modified = false;
+        if done > 0 {
+            self.log.push(format!("{done} solids were rebuilt as exact solids."));
+        }
+        for f in failed {
+            self.log.push(format!("Not an exact solid, left as it is: {f}"));
+        }
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    pub fn exactify_solids(&mut self) {}
+
+    /// A solid a command has just made without an exact body is rebuilt on the kernel; if the
+    /// kernel cannot rebuild it the command is refused and undone (true then): no solid is made
+    /// that is not exact. A command run on solids that were already not exact (copies, moves) is
+    /// only warned about, so those can still be handled.
+    #[cfg(feature = "kernel-solidcore")]
+    fn exactify_added(&mut self, inputs: &[ObjectId]) -> bool {
+        let mut refused: Vec<String> = Vec::new();
+        // what the command made or closed: closed solids with no exact body that it did not start with
+        let fresh: Vec<ObjectId> = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none()) && !self.inexact_before.contains(&o.id)).map(|o| o.id).collect();
+        for id in &fresh {
+            let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
+            match tri_kernel::exactify(&b) {
+                Ok(exact) => {
+                    self.doc.replace_geometry(*id, Geometry::Brep(exact));
+                }
+                Err(e) => refused.push(format!("{e}")),
+            }
+        }
+        let Some(why) = refused.first().cloned() else { return false };
+        let name = self.command_name.clone();
+        if inputs.iter().any(|i| self.inexact_before.contains(i)) {
+            self.log.push(format!("{name}: the result is not an exact solid, as its input was not ({why})."));
+            return false;
+        }
+        let undone = self.doc.undo_to(self.undo_mark);
+        if undone > 0 {
+            self.log.push(format!("{name} was refused and undone: it would make a solid that is not exact ({why})."));
+        } else {
+            self.log.push(format!("{name} made a solid that is not exact ({why}) and could not be undone."));
+        }
+        true
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn exactify_added(&mut self, _inputs: &[ObjectId]) -> bool {
+        false
+    }
+
+    /// Open a model; false when it could not be read (the model on screen is then left as it was).
+    pub fn open_path(&mut self, path: PathBuf) -> bool {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if ext == "3dm" {
             match tri_doc::io3dm::load(&path) {
@@ -3767,32 +3919,47 @@ impl App {
                     if skipped > 0 {
                         self.log.push(format!("{skipped} objects of unsupported types were skipped."));
                     }
+                    self.exactify_solids();
                     self.zoom_extents(false, true);
+                    return true;
                 }
                 Err(e) => self.log.push(format!("Open failed: {e:#}")),
             }
-            return;
+            return false;
         }
         if ext != io::NATIVE_EXTENSION {
-            self.doc = Document::new();
-            match self.import_into(&path) {
+            // import into a fresh document and keep the open one until that has worked
+            let previous = std::mem::replace(&mut self.doc, Document::new());
+            // a damaged file can make an importer panic: that is a failed import, not a crash
+            let imported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.import_into(&path))).unwrap_or_else(|_| Err(anyhow::anyhow!("the importer failed on this file")));
+            match imported {
                 Ok(n) => {
                     self.log.push(format!("Opened {} ({n} objects)", path.display()));
+                    self.exactify_solids();
                     self.doc.modified = false;
                     self.zoom_extents(false, true);
+                    return true;
                 }
-                Err(e) => self.log.push(format!("Open failed: {e:#}")),
+                Err(e) => {
+                    self.doc = previous;
+                    self.log.push(format!("Open failed: {e:#}"));
+                }
             }
-            return;
+            return false;
         }
         match io::load(&path) {
             Ok((state, settings)) => {
                 let n = state.objects.len();
                 self.doc.load_state(state, settings, Some(path.clone()));
                 self.log.push(format!("Opened {} ({n} objects)", path.display()));
+                self.exactify_solids();
                 self.zoom_extents(false, true);
+                true
             }
-            Err(e) => self.log.push(format!("Open failed: {e:#}")),
+            Err(e) => {
+                self.log.push(format!("Open failed: {e:#}"));
+                false
+            }
         }
     }
 
@@ -3964,8 +4131,11 @@ impl App {
 
     /// Open a recovered autosave file as a new, unsaved model.
     pub fn open_recovered(&mut self, path: &std::path::Path) {
-        self.open_path(path.to_path_buf());
-        let stem = path.file_name().map(|n| n.to_string_lossy().trim_end_matches(".autosave.3dm").to_string()).unwrap_or_default();
+        // the autosave is the only copy: it is deleted only once it has been read
+        if !self.open_path(path.to_path_buf()) {
+            return;
+        }
+        let stem = path.file_name().map(|n| crate::autosave::title_of(&n.to_string_lossy())).unwrap_or_default();
         self.doc.path = None;
         self.doc.modified = true;
         let _ = std::fs::remove_file(path);
@@ -4037,7 +4207,7 @@ impl App {
                 p
             }
         };
-        let path = if path.extension().is_none() { path.with_extension("3dm") } else { path };
+        let path = save_path(path);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let result = if ext == "3dm" { tri_doc::io3dm::save(&self.doc, &path, false).map(|_| ()) } else { io::save(&self.doc, &path) };
         match result {
@@ -4723,7 +4893,7 @@ impl App {
             };
             p
         };
-        let path = if path.extension().is_none() { path.with_extension("3dm") } else { path };
+        let path = save_path(path);
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let result = if ext == "3dm" { tri_doc::io3dm::save(&self.doc, &path, false).map(|_| ()) } else { io::save(&self.doc, &path) };
         match result {
@@ -4894,6 +5064,7 @@ impl App {
             self.scene.tier.hash(&mut h);
             self.locust.preview_rev.hash(&mut h);
             sel_hash.hash(&mut h);
+            self.selection_menu.as_ref().and_then(|m| m.hovered).hash(&mut h);
             (v.display as u8).hash(&mut h);
             let cp = v.cplane();
             for val in [cp.z_axis.x, cp.z_axis.y, cp.z_axis.z, cp.x_axis.x, cp.x_axis.y, cp.x_axis.z, cp.origin.x, cp.origin.y, cp.origin.z] {
@@ -4965,14 +5136,17 @@ impl App {
             }
             let mode = o.attributes.user_text.iter().find(|(k, _)| k == "DisplayMode").and_then(|(_, v)| DisplayMode::from_name(v)).unwrap_or(mode);
             let mode = if self.render_mesh_hidden && mode.shaded() && !od.is_curve { DisplayMode::Wireframe } else { mode };
-            let selected = self.doc.is_selected(od.id);
-            let base: [u8; 3] = if selected {
+            let selected = self.doc.is_selected(od.id) || self.selection_menu.as_ref().is_some_and(|m| m.hovered == Some(od.id));
+            let inexact = selected && matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none());
+            let base: [u8; 3] = if inexact {
+                self.colors.selected_inexact
+            } else if selected {
                 self.colors.selected
             } else if self.doc.is_locked(o) {
                 self.colors.locked
             } else {
                 let c = self.doc.display_color(o);
-                [c[0], c[1], c[2]]
+                if c[..3] == [0, 0, 0] { self.colors.black_lines } else { [c[0], c[1], c[2]] }
             };
             let base = if mode.white_background() && !selected { [0, 0, 0] } else { base };
             let line_color = lin(base);
@@ -5202,6 +5376,7 @@ impl App {
         }
         let col = lin(if v.display.white_background() { [0, 0, 0] } else { self.colors.feedback });
         let tol = v.camera.world_per_pixel(v.rect.h) * 0.5;
+        let mark = b.line_mark();
         for p in preview {
             match p {
                 Preview::Line(a, c) => b.line(*a, *c, col),
@@ -5241,6 +5416,8 @@ impl App {
                 Preview::Point(p) => b.point(*p, 4.0, col),
             }
         }
+        // previews must show through shaded objects (the Perspective view is shaded by default)
+        b.xray_from(mark);
         if let Some(pts) = &self.sketch_points {
             b.polyline(pts, col);
         }
@@ -5544,7 +5721,7 @@ mod tests {
         app.autosave_dir = Some(dir.clone());
         app.doc.path = Some(dir.join("plate.3dm"));
         app.doc.add(Geometry::Point(DVec3::ZERO));
-        let auto = dir.join("plate.autosave.3dm");
+        let auto = crate::autosave::path_in(&dir, Some(&dir.join("plate.3dm")));
         // not yet due
         app.tick_autosave(std::time::Instant::now());
         app.wait_autosave();
@@ -5579,7 +5756,7 @@ mod tests {
         app.find_recoverable();
         assert!(app.recovered.is_empty(), "too recent: another window may still be writing it");
         app.autosave_minutes = 1;
-        let file = dir.join("bracket.autosave.3dm");
+        let file = crate::autosave::path_in(&dir, Some(&dir.join("bracket.3dm")));
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
         app.find_recoverable();
@@ -5780,6 +5957,306 @@ mod tests {
         assert!(app.selection_menu.is_none());
         let changed = app.build_batches();
         assert!(changed[2]);
+    }
+
+    #[test]
+    fn preview_is_drawn_in_the_perspective_view() {
+        let mut app = app_with_rect();
+        app.layout = Layout::Single;
+        app.active = 1; // Perspective
+        app.start_command("Line");
+        app.with_ctx(|r, c| r.feed(Input::Point(DVec3::ZERO), c));
+        app.zoom_extents(false, true);
+        let s = screen_of(&app, DVec3::new(10.0, 5.0, 0.0));
+        app.update_cursor(1, s);
+        app.build_batches();
+        let o = &app.overlay_batches[1];
+        eprintln!("persp cursor {:?} lines {} xray {}", app.cursor.map(|c| c.world), o.lines.len(), o.xray_lines.len());
+        assert!(o.xray_lines.len() >= 2, "no preview in the overlay");
+    }
+
+    #[test]
+    fn extrusion_distance_follows_the_cursor_in_perspective() {
+        let mut app = app_with_rect();
+        run(&mut app, "Circle", &[Input::Point(DVec3::ZERO), Input::Number(5.0)]);
+        let c = app.doc.objects().next().unwrap().id;
+        app.doc.select(c, true);
+        app.active = 1;
+        app.zoom_extents(false, true);
+        app.start_command("ExtrudeCrv");
+        assert!(app.runner.distance_axis(&app.doc, DVec3::Z).is_some());
+        let s = screen_of(&app, DVec3::new(0.0, 0.0, 6.0)) + DVec2::new(3.0, 0.0);
+        app.update_cursor(1, s);
+        let w = app.cursor.unwrap().world;
+        assert!(w.z > 1.0, "the cursor means a height: {w:?}");
+        app.build_batches();
+        assert!(app.overlay_batches[1].xray_lines.len() >= 2, "no ghost of the extrusion");
+    }
+
+    #[test]
+    fn assistants_cannot_run_programs_or_write_files() {
+        let mut app = app_with_rect();
+        app.assistant_mode = true;
+        for name in ["Run", "RunPythonScript", "Save", "SaveAs", "IncrementalSave", "ExportClippingDrawings", "LoadScript", "SetWorkingFolder"] {
+            app.start_command_typed(name, name);
+            assert!(!app.runner.is_active(), "{name} started");
+            assert!(app.log.last().is_some_and(|l| l.contains("not available to assistants")), "{name}: {:?}", app.log.last());
+        }
+        app.start_command_typed("Line", "Line");
+        assert!(app.runner.is_active(), "modelling commands still run");
+    }
+
+    #[test]
+    fn saving_keeps_a_model_format_extension() {
+        assert_eq!(save_path(PathBuf::from("a/part.stl")), PathBuf::from("a/part.stl.3dm"));
+        assert_eq!(save_path(PathBuf::from("housing.final")), PathBuf::from("housing.final.3dm"));
+        assert_eq!(save_path(PathBuf::from("part")), PathBuf::from("part.3dm"));
+        assert_eq!(save_path(PathBuf::from("part.TRI")), PathBuf::from("part.TRI"));
+        assert_eq!(save_path(PathBuf::from("part.3dm")), PathBuf::from("part.3dm"));
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_model_and_the_recovery_file() {
+        let dir = std::env::temp_dir().join(format!("tri-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app_with_rect();
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        let bad = dir.join("broken.obj.stl");
+        std::fs::write(&bad, "not a model").unwrap();
+        assert!(!app.open_path(bad.clone()));
+        assert_eq!(app.doc.len(), 1, "the open model survives a failed import");
+        let auto = dir.join("lost-12345678.autosave.3dm");
+        std::fs::write(&auto, "not a 3dm").unwrap();
+        app.open_recovered(&auto);
+        assert!(auto.exists(), "an unreadable autosave is not deleted");
+        assert_eq!(app.doc.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_names_tell_models_apart() {
+        let d = std::path::Path::new("/tmp/auto");
+        let (a, b) = (std::env::temp_dir().join("one/part.3dm"), std::env::temp_dir().join("two/part.3dm"));
+        assert_ne!(crate::autosave::path_in(d, Some(&a)), crate::autosave::path_in(d, Some(&b)));
+        assert_eq!(crate::autosave::path_in(d, Some(&a)), crate::autosave::path_in(d, Some(&a)));
+        let name = crate::autosave::path_in(d, Some(&a)).file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(crate::autosave::title_of(&name), "part");
+        assert_eq!(crate::autosave::title_of("Untitled-123.autosave.3dm"), "Untitled-123");
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn opening_a_3dm_rebuilds_a_free_form_solid_as_exact() {
+        use tri_geom::{Brep, Face, NurbsCurve, NurbsSurface};
+        // a loft through three closed sections, capped: a free-form wall and two planar caps,
+        // written as a legacy polysurface (trimmed faces, no exact body)
+        let section = |z: f64, r: f64, w: f64| {
+            let pts: Vec<DVec3> = (0..8)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / 8.0;
+                    let rr = r * (1.0 + w * (3.0 * a).cos());
+                    DVec3::new(rr * a.cos(), rr * a.sin(), z)
+                })
+                .collect();
+            NurbsCurve::periodic(3, pts).unwrap()
+        };
+        let wall = NurbsSurface::loft(&[section(0.0, 10.0, 0.15), section(8.0, 6.0, 0.1), section(15.0, 8.0, 0.2)], 3).unwrap();
+        let mut faces = vec![Face::untrimmed(wall)];
+        let open = Brep::new(faces.clone());
+        for (plane, pts) in open.naked_planar_loops() {
+            faces.push(Face::planar(&plane, vec![pts]).unwrap());
+        }
+        let mut legacy = Brep::new(faces);
+        legacy.orient_outward();
+        assert!(legacy.closed && legacy.exact.is_none());
+        let mesh = legacy.tessellate(64, 64);
+        let tess: f64 = (0..mesh.triangle_count()).map(|k| {
+            let (a, b, c) = mesh.triangle(k);
+            a.dot(b.cross(c)) / 6.0
+        }).sum::<f64>().abs();
+        let mut doc = Document::new();
+        doc.add(Geometry::Brep(legacy));
+        let dir = std::env::temp_dir().join(format!("triceratops-freeform-3dm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loft.3dm");
+        tri_doc::io3dm::save(&doc, &path, false).unwrap();
+        let mut app = app_with_rect();
+        assert!(app.open_path(path));
+        let _ = std::fs::remove_dir_all(&dir);
+        let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).collect();
+        assert_eq!(solids.len(), 1, "log: {:?}", app.log);
+        let b = &solids[0];
+        assert!(b.faces.iter().any(|f| f.surface.degree_u == 3 && f.surface.degree_v >= 2), "the free-form wall came back");
+        let solid = tri_kernel::Solid::from_exact(b).unwrap_or_else(|| panic!("the solid was rebuilt exact on open; log: {:?}", app.log));
+        let v = solid.volume().unwrap();
+        assert!(v > 0.0 && (v - tess).abs() <= 5e-3 * tess, "kernel volume {v} vs tessellated {tess}");
+        assert!(!app.doc.modified);
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn capping_a_loft_makes_an_exact_solid_and_is_not_refused() {
+        let ring = |z: f64, r: f64| tri_geom::NurbsCurve::circle(&Plane::from_normal(DVec3::new(0.0, 0.0, z), DVec3::Z), r).unwrap();
+        let wall = tri_geom::NurbsSurface::loft(&[ring(0.0, 5.0), ring(4.0, 3.0), ring(9.0, 6.0)], 3).unwrap();
+        let mut app = app_with_rect();
+        let id = app.doc.add(Geometry::Surface(wall));
+        run(&mut app, "Cap", &[Input::Objects(vec![id])]);
+        let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { panic!("Cap was undone: {:?}", app.log) };
+        assert!(b.closed && tri_kernel::Solid::from_exact(&b).is_some(), "the capped loft is an exact solid; log {:?}", app.log);
+        assert!(!app.log.iter().any(|l| l.contains("refused")), "{:?}", app.log);
+    }
+
+    /// test_models/nonsellipse.3dm: a tilted planar face with an elliptical hole. Clicking a point
+    /// to give the ExtrudeSrf distance measures it along the surface normal, as the preview does
+    /// (it used to read the point's z, which is 0 on a construction plane and cancelled).
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn extruding_a_tilted_face_by_a_clicked_point_makes_an_exact_solid() {
+        let mut app = app_with_rect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/nonsellipse.3dm");
+        assert!(app.open_path(path));
+        let id = app.doc.objects().find(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.id).expect("a face in the file");
+        let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { unreachable!() };
+        let (p, n) = b.faces[0].sample();
+        // the point has z = 0 in the construction plane's frame only when n is vertical; a point
+        // three units along the normal is what the preview shows
+        let before = app.doc.len();
+        run(&mut app, "ExtrudeSrf", &[Input::Objects(vec![id]), Input::Point(p + n * 3.0)]);
+        for _ in 0..600 {
+            if app.poll_job() || app.runner.job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(app.doc.len(), before + 1, "the extrusion was made: {:?}", app.log);
+        let solid = app.doc.objects().filter_map(|o| if let Geometry::Brep(s) = &o.geometry { Some(s) } else { None }).find(|s| s.closed).expect("a closed solid");
+        assert!(tri_kernel::Solid::from_exact(solid).is_some(), "exact: {:?}", app.log);
+    }
+
+    /// FilletEdge on a cube is the kernel's true fillet: the volume of a cube rounded on its twelve
+    /// edges is (a-2r)^3 + 6(a-2r)^2 r + 3 pi (a-2r) r^2 + 4/3 pi r^3, and the preview shows that solid.
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn filleting_a_cube_is_exact_and_previewed_as_made() {
+        let e = |a: [f64; 3]| DVec3::new(a[0], a[1], a[2]);
+        let mut all = Vec::new();
+        for z in [0.0, 10.0] {
+            for k in [0.0, 10.0] {
+                all.push(e([5.0, k, z]));
+                all.push(e([k, 5.0, z]));
+            }
+        }
+        for x in [0.0, 10.0] {
+            for y in [0.0, 10.0] {
+                all.push(e([x, y, 5.0]));
+            }
+        }
+        let mut app = app_with_rect();
+        run(&mut app, "Box", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 10.0, 0.0)), Input::Number(10.0)]);
+        let id = app.doc.objects().find(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.id).unwrap();
+        app.start_command("FilletEdge");
+        for p in &all {
+            app.with_ctx(|r, c| r.feed(Input::Pick(id, *p), c));
+        }
+        let shown = app.runner.preview(None, &app.doc);
+        assert!(shown.iter().any(|p| matches!(p, crate::commands::Preview::Brep(b) if b.exact.is_some())), "the preview is the kernel's solid");
+        app.with_ctx(|r, c| r.feed(Input::Empty, c));
+        app.after_command_step(&[]);
+        for _ in 0..600 {
+            if app.poll_job() || app.runner.job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let g = app.doc.get(id).unwrap().geometry.clone();
+        let Geometry::Brep(b) = &g else { panic!("not a solid") };
+        assert!(b.closed && b.exact.is_some(), "{:?}", app.log);
+        let (a, r) = (10.0_f64 - 2.0, 1.0_f64);
+        let want = a.powi(3) + 6.0 * a * a * r + 3.0 * std::f64::consts::PI * a * r * r + 4.0 / 3.0 * std::f64::consts::PI * r.powi(3);
+        let (v, _) = Document::volume_of(&g).unwrap();
+        assert!((v - want).abs() < 0.01, "{v} vs {want}");
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn opening_a_3dm_rebuilds_its_solids_as_exact() {
+        let mut app = app_with_rect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
+        assert!(app.open_path(path));
+        let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
+        assert!(!solids.is_empty());
+        assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "every solid has an exact body; log: {:?}", app.log);
+        assert!(!app.doc.modified, "opening a file does not make it modified");
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn solids_made_by_commands_get_an_exact_body() {
+        for (name, inputs) in [
+            ("Tube", vec![Input::Point(DVec3::ZERO), Input::Number(3.0), Input::Number(2.0), Input::Number(5.0)]),
+            ("Pyramid", vec![Input::Point(DVec3::ZERO), Input::Point(DVec3::new(3.0, 0.0, 0.0)), Input::Number(6.0)]),
+            ("TCone", vec![Input::Point(DVec3::ZERO), Input::Number(3.0), Input::Number(5.0), Input::Number(1.0)]),
+        ] {
+            let mut app = app_with_rect();
+            run(&mut app, name, &inputs);
+            let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
+            assert!(!solids.is_empty(), "{name} made no solid: {:?}", app.log);
+            assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "{name}: not exact; log {:?}", app.log);
+        }
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn a_command_that_would_make_an_inexact_solid_is_refused_and_undone() {
+        let mut app = app_with_rect();
+        // a pipe along a free-form rail is the kernel's sweep: a solid with an exact body
+        let rail = tri_geom::NurbsCurve::interpolate(&[DVec3::ZERO, DVec3::new(5.0, 3.0, 0.0), DVec3::new(10.0, -2.0, 4.0), DVec3::new(15.0, 1.0, 1.0)], 3).unwrap();
+        let id = app.doc.add(Geometry::Curve(rail));
+        run(&mut app, "Pipe", &[Input::Pick(id, DVec3::ZERO), Input::Number(0.5)]);
+        assert!(app.doc.objects().any(|o| matches!(&o.geometry, Geometry::Brep(b) if tri_kernel::Solid::from_exact(b).is_some())), "{:?}", app.log);
+        // a fillet of a solid the kernel cannot name an edge of is refused and undone
+        let mut app = app_with_rect();
+        run(&mut app, "Cylinder", &[Input::Point(DVec3::ZERO), Input::Number(2.0), Input::Number(4.0)]);
+        let id = app.doc.objects().last().unwrap().id;
+        let before = app.doc.len();
+        run(&mut app, "FilletEdge", &[Input::Pick(id, DVec3::new(100.0, 100.0, 100.0)), Input::Number(0.3), Input::Empty]);
+        assert_eq!(app.doc.len(), before);
+        let mut app = app_with_rect();
+        // a pipe along a straight rail is an exact cylinder
+        let line = app.doc.add(Geometry::Curve(tri_geom::NurbsCurve::polyline(vec![DVec3::ZERO, DVec3::new(0.0, 0.0, 6.0)]).unwrap()));
+        run(&mut app, "Pipe", &[Input::Pick(line, DVec3::ZERO), Input::Number(0.5)]);
+        assert!(app.doc.objects().any(|o| matches!(&o.geometry, Geometry::Brep(b) if tri_kernel::Solid::from_exact(b).is_some())), "{:?}", app.log);
+    }
+
+    #[test]
+    fn a_selected_solid_without_an_exact_body_has_its_own_colour() {
+        let mut app = app_with_rect();
+        let mut b = tri_geom::Brep::cuboid(&Plane::world_xy(), 4.0, 3.0, 2.0).unwrap();
+        b.exact = None;
+        let id = app.doc.add(Geometry::Brep(b));
+        app.doc.select(id, true);
+        app.build_batches();
+        let count = |app: &App, rgb: [u8; 3]| app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(rgb)[..3]).count();
+        assert!(count(&app, app.colors.selected_inexact) > 0, "drawn in the not-exact selection colour");
+        assert_eq!(count(&app, app.colors.selected), 0);
+    }
+
+    #[test]
+    fn hovered_menu_candidate_is_highlighted() {
+        let mut app = app_with_rect();
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        run(&mut app, "Line", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 0.0, 0.0))]);
+        app.zoom_extents(false, true);
+        let before = app.build_batches();
+        let n0 = app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(app.colors.selected)[..3]).count();
+        let _ = before;
+        let s = screen_of(&app, DVec3::new(5.0, 0.0, 0.0));
+        app.viewport_click(0, s, false, false);
+        let menu = app.selection_menu.clone().expect("menu");
+        app.selection_menu.as_mut().unwrap().hovered = Some(menu.candidates[0]);
+        app.build_batches();
+        let n1 = app.scene_batch(0).lines.iter().filter(|v| v.color[..3] == lin(app.colors.selected)[..3]).count();
+        assert!(n1 > n0, "no highlighted lines: {n0} -> {n1}");
     }
 
     #[test]

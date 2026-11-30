@@ -363,7 +363,7 @@ impl Command for ExtractMeshPartCmd {
             return Step::Done;
         }
         let dist = |m: &tri_geom::Mesh| m.vertices.iter().map(|v| (*v - p).length()).fold(f64::INFINITY, f64::min);
-        let (pi, _) = parts.iter().enumerate().min_by(|a, b| dist(a.1).partial_cmp(&dist(b.1)).unwrap()).unwrap();
+        let (pi, _) = parts.iter().enumerate().min_by(|a, b| dist(a.1).total_cmp(&dist(b.1))).unwrap();
         let attrs = ctx.doc.get(id).map(|o| o.attributes.clone()).unwrap_or_default();
         ctx.doc.begin_undo("ExtractMeshPart");
         let mut rest = tri_geom::Mesh::new();
@@ -557,7 +557,7 @@ impl Command for DistributeCmd {
                 if items.len() < 3 {
                     return Step::Cancelled;
                 }
-                items.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                items.sort_by(|a, b| a.1.total_cmp(&b.1));
                 let (lo, hi) = (items[0].1, items[items.len() - 1].1);
                 let step = (hi - lo) / (items.len() - 1) as f64;
                 ctx.doc.begin_undo("Distribute");
@@ -727,7 +727,7 @@ pub fn merge_coplanar(b: &Brep) -> Brep {
                 (Document::area_of(&Geometry::Curve(c.clone())).unwrap_or(0.0), pts)
             })
             .collect();
-        loops3.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        loops3.sort_by(|a, b| b.0.total_cmp(&a.0));
         let outer = loops3.remove(0).1;
         let holes: Vec<Vec<DVec3>> = loops3.into_iter().map(|(_, l)| l).collect();
         let mut all = vec![outer];

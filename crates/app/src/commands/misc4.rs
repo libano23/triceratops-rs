@@ -280,6 +280,19 @@ pub fn boolean_geometry(a: &Geometry, b: &Geometry, op: BooleanOp) -> Option<Geo
 
 /// `boolean_geometry` saying why there is no result ("cancelled", "Boolean too complex …").
 pub fn boolean_geometry_checked(a: &Geometry, b: &Geometry, op: BooleanOp) -> Result<Geometry, String> {
+    // solids are exact or refused: a polysurface that has no exact body is rebuilt first (a solid
+    // from a file, or from an older version), and the surface Boolean's sampled trims never
+    // make a solid
+    #[cfg(feature = "kernel-solidcore")]
+    if let (Geometry::Brep(ba), Geometry::Brep(bb)) = (a, b) {
+        if ba.closed && bb.closed {
+            match (exact_operand(ba), exact_operand(bb)) {
+                (Ok(ea), Ok(eb)) => return exact_boolean(&Geometry::Brep(ea), &Geometry::Brep(eb), op).unwrap_or_else(|| Err("the operands are not exact solids".into())),
+                // a solid the kernel cannot rebuild (trims that pair up into no edges): the surface Boolean below
+                (Err(e), _) | (_, Err(e)) => tri_geom::job::note(format!("a solid that is not exact stays on the surface Boolean ({e})")),
+            }
+        }
+    }
     #[cfg(feature = "kernel-solidcore")]
     if let Some(r) = exact_boolean(a, b, op) {
         return r;
@@ -295,6 +308,15 @@ pub fn boolean_geometry_checked(a: &Geometry, b: &Geometry, op: BooleanOp) -> Re
         return Err("the result is empty".into());
     }
     Ok(Geometry::Mesh(m))
+}
+
+/// The solid with a valid exact body: itself, or rebuilt on the kernel.
+#[cfg(feature = "kernel-solidcore")]
+pub fn exact_operand(b: &Brep) -> Result<Brep, String> {
+    if tri_kernel::Solid::from_exact(b).is_some() {
+        return Ok(b.clone());
+    }
+    tri_kernel::exactify(b).map_err(|e| format!("this solid is not exact and cannot be made exact: {e}"))
 }
 
 /// Boolean of two solids that both carry a valid exact body, on the solidcore kernel. `None` when
@@ -407,7 +429,7 @@ impl Command for RoundHoleCmd {
                 ctx.doc.begin_undo("RoundHole");
                 let cid = add_hole_curve(ctx, circle);
                 register_hole(ctx, id, vec![cid]);
-                ctx.log("The hole curve stays as a locked definition curve (MoveHole, CopyHole, ... re-cut it).");
+                ctx.log("The hole curve stays as a definition curve (MoveHole, CopyHole, ... re-cut it).");
                 recut_holes(ctx, id, "RoundHole")
             }
             (_, _, _, Input::Option(_)) => Prompt::point("Center point of hole").step(),
@@ -449,12 +471,11 @@ impl Command for MakeHoleCmd {
                 let curves = self.curves.clone();
                 for cid in &curves {
                     if let Some(o) = ctx.doc.get_mut(*cid) {
-                        o.attributes.locked = true;
                         o.attributes.name = Some("Hole".into());
                     }
                 }
                 register_hole(ctx, id, curves);
-                ctx.log("The hole curves stay as locked definition curves (MoveHole, CopyHole, ... re-cut them).");
+                ctx.log("The hole curves stay as definition curves (MoveHole, CopyHole, ... re-cut them).");
                 recut_holes(ctx, id, "MakeHole")
             }
             _ => Step::Cancelled,
@@ -959,7 +980,7 @@ impl Command for ControlPointCmd {
                         }
                     }
                     _ => {
-                        let (i, _) = c.control_points.iter().enumerate().min_by(|a, b| (*a.1 - p).length().partial_cmp(&(*b.1 - p).length()).unwrap()).unwrap();
+                        let (i, _) = c.control_points.iter().enumerate().min_by(|a, b| (*a.1 - p).length().total_cmp(&(*b.1 - p).length())).unwrap();
                         ctx.mem_set("Weight.Id", id);
                         ctx.mem_set("Weight.Index", i);
                         Prompt::number("Weight").default_num(c.weights[i]).step()
@@ -1078,9 +1099,9 @@ mod tests {
 }
 
 
-/// Add a locked, named hole definition curve.
+/// Add a named hole definition curve (selectable: MoveHole, CopyHole, ... pick it).
 pub fn add_hole_curve(ctx: &mut CmdCtx, c: NurbsCurve) -> ObjectId {
-    let attrs = tri_doc::Attributes { layer: ctx.doc.current_layer(), name: Some("Hole".into()), locked: true, ..Default::default() };
+    let attrs = tri_doc::Attributes { layer: ctx.doc.current_layer(), name: Some("Hole".into()), ..Default::default() };
     ctx.doc.add_with(Geometry::Curve(c), attrs)
 }
 

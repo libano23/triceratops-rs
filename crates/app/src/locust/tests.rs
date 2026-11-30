@@ -1140,6 +1140,8 @@ fn helical_sweep_unites_with_its_core() {
     let result = out[&screw.uid][0].first().and_then(|v| v.as_geometry()).cloned();
     let Some(tri_doc::Geometry::Brep(b)) = result.as_ref() else { panic!("no solid: {:?}", ctx.diagnostics.get(&screw.uid)) };
     assert!(b.closed);
+    #[cfg(feature = "kernel-solidcore")]
+    assert!(tri_kernel::Solid::from_exact(b).is_some(), "the thread united with its core is an exact solid");
     let v = tri_doc::Document::volume_of(&tri_doc::Geometry::Brep(b.clone())).unwrap().0;
     let core = PI * 4.08 * 4.08 * 20.0;
     assert!(v > core && v < PI * 25.0 * 21.0, "volume {v}");
@@ -1174,7 +1176,22 @@ fn hex_nut_minus_a_swept_screw() {
     let result = out[&nut.uid][0].first().and_then(|v| v.as_geometry()).cloned();
     let Some(tri_doc::Geometry::Brep(b)) = result.as_ref() else { panic!("no solid: {:?}", ctx.diagnostics.get(&nut.uid)) };
     assert!(b.closed);
+    #[cfg(feature = "kernel-solidcore")]
+    assert!(tri_kernel::Solid::from_exact(b).is_some(), "the nut is an exact solid");
     let v = tri_doc::Document::volume_of(&tri_doc::Geometry::Brep(b.clone())).unwrap().0;
     let hex = 3.0f64.sqrt() / 2.0 * 16.0 * 16.0 * 8.0;
     assert!(v < hex - PI * 4.08 * 4.08 * 8.0 && v > hex - PI * 25.0 * 8.0, "volume {v}");
+}
+
+/// The same thread, with the sweep along the helix done by the solid kernel: an exact screw.
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn a_helical_sweep_is_an_exact_screw() {
+    let prof = tri_geom::NurbsCurve::polyline(vec![DVec3::new(3.9, 0.0, -0.4), DVec3::new(5.0, 0.0, -0.06), DVec3::new(5.0, 0.0, 0.06), DVec3::new(3.9, 0.0, 0.4), DVec3::new(3.9, 0.0, -0.4)]).unwrap();
+    let rail = crate::commands::curve2::helix_curve(DVec3::ZERO, DVec3::new(0.0, 0.0, 20.0), 4.08, 4.08, 20.0 / 1.5, None).expect("helix");
+    let h = tri_kernel::fit_helix(&rail).expect("a helix");
+    eprintln!("HELIX {h:?} start {:?}", rail.start_point());
+    assert!((h.pitch - 1.5).abs() < 1e-3 && (h.radius - 4.08).abs() < 1e-3 && (h.turns - 20.0 / 1.5).abs() < 1e-2, "{h:?}");
+    let solid = tri_kernel::screw_solid(&prof, &h).unwrap_or_else(|e| panic!("{e}"));
+    assert!(solid.volume().unwrap() > 0.0);
 }

@@ -14,17 +14,18 @@ struct Harness {
     requests: Vec<AppRequest>,
     memory: HashMap<String, String>,
     runner: CommandRunner,
+    cplane: Plane,
 }
 
 impl Harness {
     fn new() -> Self {
-        Self { doc: Document::new(), log: Vec::new(), requests: Vec::new(), memory: HashMap::new(), runner: CommandRunner::default() }
+        Self { doc: Document::new(), log: Vec::new(), requests: Vec::new(), memory: HashMap::new(), runner: CommandRunner::default(), cplane: Plane::world_xy() }
     }
     fn ctx<R>(&mut self, f: impl FnOnce(&mut CommandRunner, &mut CmdCtx) -> R) -> R {
         let mut ctx = CmdCtx {
             doc: &mut self.doc,
             log: &mut self.log,
-            cplane: Plane::world_xy(),
+            cplane: self.cplane,
             view_dir: -DVec3::Z,
             view_eye: DVec3::new(0.0, 0.0, 100.0),
             requests: &mut self.requests,
@@ -990,7 +991,7 @@ fn batch6_pull_distribute_merge_filletsrf() {
     h.start("Distribute");
     h.objects(ids);
     let mut xs: Vec<f64> = h.doc.objects().filter_map(|o| if let Geometry::Point(p) = o.geometry { Some(p.x) } else { None }).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.sort_by(|a, b| a.total_cmp(b));
     assert!((xs[1] - 5.0).abs() < 1e-9, "{xs:?}");
     // MergeAllCoplanarFaces: a box split in two along x then joined back has 2 coplanar top faces -> merged to 6 faces
     let mut h = Harness::new();
@@ -1396,6 +1397,8 @@ fn history_cage_and_holes() {
     h.number(2.0);
     assert_eq!(h.doc.state.history.holes.len(), 1);
     let hole_curve = h.doc.state.history.holes[0].curves[0];
+    // the definition curve stays selectable: MoveHole and the others pick it
+    assert!(h.doc.is_selectable(h.doc.get(hole_curve).unwrap()), "the hole curve is locked");
     let v1 = Document::volume_of(&h.doc.get(bid).unwrap().geometry).unwrap().0;
     assert!((v1 - (2000.0 - std::f64::consts::PI * 4.0 * 5.0)).abs() < 5.0, "volume {v1}");
     h.start("CopyHole");
@@ -1707,7 +1710,7 @@ fn shell_and_wirecut_give_polysurfaces() {
     let parts: Vec<_> = h.doc.objects().filter(|o| o.id != lid).collect();
     assert_eq!(parts.len(), 2, "two parts");
     let mut vols: Vec<f64> = parts.iter().map(|o| { assert!(matches!(&o.geometry, Geometry::Brep(b) if b.closed), "{}", o.geometry.type_name()); Document::volume_of(&o.geometry).unwrap().0 }).collect();
-    vols.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    vols.sort_by(|a, b| a.total_cmp(b));
     assert!((vols[0] - 350.0).abs() < 1.0 && (vols[1] - 650.0).abs() < 1.0, "volumes {vols:?}");
 }
 
@@ -1779,7 +1782,7 @@ fn wirecut_open_surface_and_direction_options() {
     let parts: Vec<_> = h.doc.objects().filter(|o| o.id != lid).collect();
     assert_eq!(parts.len(), 2, "two surfaces");
     let mut ys: Vec<(f64, f64)> = parts.iter().map(|o| { let bb = o.geometry.bounding_box(); (bb.min.y, bb.max.y) }).collect();
-    ys.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    ys.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert!(ys[0].1 < 10.0 + 1e-3 && ys[1].0 > 10.0 - 1e-3, "pieces split at y=10: {ys:?}");
     // a box cut with Direction=View (looking down -Z the result is the same as CPlaneNormal)
     let mut h = Harness::new();
@@ -1809,7 +1812,7 @@ fn wirecut_open_surface_and_direction_options() {
     assert!(parts.len() == 2 || parts.len() == 1, "parts {}", parts.len());
     if parts.len() == 2 {
         let mut vols: Vec<f64> = parts.iter().map(|o| Document::volume_of(&o.geometry).unwrap().0).collect();
-        vols.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        vols.sort_by(|a, b| a.total_cmp(b));
         assert!((vols[0] + vols[1] - 1000.0).abs() < 2.0, "volumes {vols:?}");
     }
 }
@@ -1963,7 +1966,7 @@ mod exact_solids {
     }
 
     #[test]
-    fn legacy_operands_keep_the_legacy_path() {
+    fn legacy_prism_operands_are_rebuilt_exact() {
         let mut h = Harness::new();
         let a = h.doc.add(Geometry::Brep(Brep::cuboid(&Plane::world_xy(), 10.0, 10.0, 10.0).unwrap()));
         let moved = Plane { origin: DVec3::new(5.0, 5.0, 5.0), ..Plane::world_xy() };
@@ -1971,24 +1974,40 @@ mod exact_solids {
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
         let r = only_brep(&h);
-        assert!(r.exact.is_none(), "legacy operands give a legacy result");
+        assert!(r.exact.is_some(), "a legacy box is rebuilt on the kernel, so its Boolean is exact");
         let v = Document::volume_of(&Geometry::Brep(r)).unwrap().0;
         assert!((v - 1875.0).abs() < 2.0, "union volume {v}");
     }
 
     #[test]
-    fn an_exact_and_a_legacy_operand_take_the_legacy_path() {
+    fn an_exact_and_a_legacy_prism_operand_give_an_exact_result() {
         let mut h = Harness::new();
         let a = add(&mut h, &Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap());
         let moved = Plane { origin: DVec3::new(5.0, 5.0, 5.0), ..Plane::world_xy() };
         let b = h.doc.add(Geometry::Brep(Brep::cuboid(&moved, 10.0, 10.0, 10.0).unwrap()));
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
-        assert!(only_brep(&h).exact.is_none());
+        assert!(only_brep(&h).exact.is_some());
     }
 
     #[test]
-    fn a_stale_exact_body_is_not_used() {
+    fn fillet_and_chamfer_of_an_exact_box_stay_exact() {
+        for (name, removed) in [("FilletEdge", (1.0 - std::f64::consts::FRAC_PI_4) * 10.0), ("ChamferEdge", 0.5 * 10.0)] {
+            let mut h = Harness::new();
+            let a = add(&mut h, &Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap());
+            h.start(name);
+            h.ctx(|r, c| r.feed(Input::Pick(a, DVec3::new(5.0, 0.0, 0.0)), c));
+            h.number(1.0);
+            h.enter();
+            let b = only_brep(&h);
+            assert!(b.exact.is_some(), "{name}: the result is an exact solid; log {:?}", h.log);
+            let v = tri_kernel::Solid::from_exact(&b).unwrap().volume().unwrap();
+            assert!((v - (1000.0 - removed)).abs() < 1e-3, "{name}: volume {v} vs {}", 1000.0 - removed);
+        }
+    }
+
+    #[test]
+    fn a_stale_exact_body_is_not_trusted_but_rebuilt() {
         let mut h = Harness::new();
         let mut brep = Solid::cuboid(DVec3::ZERO, DVec3::splat(10.0)).unwrap().to_brep(0.05).unwrap();
         brep.faces[0].surface.control_points[0].x += 0.01; // a legacy edit, in place
@@ -1996,7 +2015,7 @@ mod exact_solids {
         let b = add(&mut h, &Solid::cuboid(DVec3::new(5.0, 5.0, 5.0), DVec3::splat(15.0)).unwrap());
         h.start("BooleanUnion");
         h.objects(vec![a, b]);
-        assert!(only_brep(&h).exact.is_none(), "the edited operand must not reach the kernel");
+        assert!(only_brep(&h).exact.is_some(), "the edited operand is rebuilt from its faces, not trusted: {:?}", h.log);
     }
 
     #[test]
@@ -2916,7 +2935,7 @@ fn wirecut_box_with_vertical_wire(h: &mut Harness) -> (tri_doc::ObjectId, tri_do
 
 fn volumes_of_pieces(h: &Harness, wire: tri_doc::ObjectId) -> Vec<f64> {
     let mut v: Vec<f64> = h.doc.objects().filter(|o| o.id != wire && matches!(o.geometry, Geometry::Brep(_))).filter_map(|o| Document::volume_of(&o.geometry).map(|v| v.0)).collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v.sort_by(|a, b| a.total_cmp(b));
     v
 }
 
@@ -3173,4 +3192,505 @@ fn helix_axis_can_be_a_world_axis_through_a_point() {
     h.number(2.0);
     let bb = h.doc.objects().find(|o| matches!(o.geometry, Geometry::Curve(_))).expect("the helix").geometry.bounding_box();
     assert!(bb.max.x > bb.min.x + 0.5 && (bb.max.y - bb.min.y - 4.0).abs() < 0.1, "a helix around an axis parallel to X: {bb:?}");
+}
+
+mod boolean_fuzz {
+    use super::*;
+
+    fn rnd(s: &mut u64) -> f64 {
+        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*s >> 33) as f64) / (1u64 << 31) as f64
+    }
+
+    /// A polygon prism minus an ellipse prism, over many placements.
+    #[test]
+    fn polygon_prism_minus_ellipse_prism() {
+        let mut seed = 12345u64;
+        let mut fails = Vec::new();
+        for case in 0..40 {
+            let mut h = Harness::new();
+            let n = 3 + (rnd(&mut seed) * 6.0) as usize;
+            let r0 = 20.0 + rnd(&mut seed) * 20.0;
+            h.start("Polyline");
+            let mut first = None;
+            for k in 0..n {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                let r = r0 * (0.7 + 0.3 * rnd(&mut seed));
+                let p = (r * a.cos(), r * a.sin());
+                first.get_or_insert(p);
+                h.point(p.0, p.1, 0.0);
+            }
+            let f = first.unwrap();
+            h.point(f.0, f.1, 0.0);
+            h.enter();
+            let poly = h.doc.objects().last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(poly, true);
+            h.start("ExtrudeCrv");
+            h.number(10.0);
+            let prism = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            let (cx, cy) = ((rnd(&mut seed) - 0.5) * r0, (rnd(&mut seed) - 0.5) * r0);
+            let (a, b) = (3.0 + rnd(&mut seed) * 12.0, 2.0 + rnd(&mut seed) * 8.0);
+            let rot = rnd(&mut seed) * std::f64::consts::PI;
+            let z0 = [0.0, -5.0, 2.0][case % 3];
+            let len = [10.0, 20.0, 5.0][(case / 3) % 3];
+            h.start("Ellipse");
+            h.point(cx, cy, z0);
+            h.point(cx + a * rot.cos(), cy + a * rot.sin(), z0);
+            h.point(cx - b * rot.sin(), cy + b * rot.cos(), z0);
+            let ell = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Curve(_))).last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(ell, true);
+            h.start("ExtrudeCrv");
+            h.number(len);
+            let cutter = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            assert_ne!(cutter, prism);
+            h.doc.clear_selection();
+            h.start("BooleanDifference");
+            h.objects(vec![prism]);
+            h.objects(vec![cutter]);
+            let ok = h.doc.get(prism).is_none() && h.doc.get(cutter).is_none();
+            if !ok {
+                fails.push(format!("case {case}: n={n} r0={r0:.1} c=({cx:.1},{cy:.1}) a={a:.1} b={b:.1} rot={rot:.2} z0={z0} len={len}: {:?}", h.log.last()));
+            }
+        }
+        assert!(fails.is_empty(), "{} failures:\n{}", fails.len(), fails.join("\n"));
+    }
+
+    /// The ellipse stands in a vertical plane and is extruded sideways through the prism.
+    #[test]
+    fn polygon_prism_minus_sideways_ellipse_prism() {
+        let mut seed = 777u64;
+        let mut fails = Vec::new();
+        for case in 0..40 {
+            let mut h = Harness::new();
+            let n = 3 + (rnd(&mut seed) * 6.0) as usize;
+            let r0 = 20.0 + rnd(&mut seed) * 20.0;
+            h.start("Polyline");
+            let mut first = None;
+            for k in 0..n {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                let r = r0 * (0.7 + 0.3 * rnd(&mut seed));
+                let p = (r * a.cos(), r * a.sin());
+                first.get_or_insert(p);
+                h.point(p.0, p.1, 0.0);
+            }
+            let f = first.unwrap();
+            h.point(f.0, f.1, 0.0);
+            h.enter();
+            let poly = h.doc.objects().last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(poly, true);
+            h.start("ExtrudeCrv");
+            h.number(10.0);
+            let prism = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            let (cx, cz) = ((rnd(&mut seed) - 0.5) * r0, 1.0 + rnd(&mut seed) * 8.0);
+            let (a, b) = (3.0 + rnd(&mut seed) * 8.0, 2.0 + rnd(&mut seed) * 5.0);
+            // plane XZ (extrude along Y) or YZ (along X)
+            let along_y = case % 2 == 0;
+            let y0 = -r0 * 1.5;
+            h.cplane = Plane::from_normal(if along_y { DVec3::new(0.0, y0, 0.0) } else { DVec3::new(y0, 0.0, 0.0) }, if along_y { DVec3::Y } else { DVec3::X });
+            h.start("Ellipse");
+            if along_y {
+                h.point(cx, y0, cz);
+                h.point(cx + a, y0, cz);
+                h.point(cx, y0, cz + b);
+            } else {
+                h.point(y0, cx, cz);
+                h.point(y0, cx + a, cz);
+                h.point(y0, cx, cz + b);
+            }
+            let ell = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Curve(_))).last().unwrap().id;
+            h.doc.clear_selection();
+            h.doc.select(ell, true);
+            h.start("ExtrudeCrv");
+            h.number(r0 * 3.0);
+            h.cplane = Plane::world_xy();
+            let cutter = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+            assert_ne!(cutter, prism, "log {:?}", h.log);
+            h.doc.clear_selection();
+            h.start("BooleanDifference");
+            h.objects(vec![prism]);
+            h.objects(vec![cutter]);
+            if h.doc.get(prism).is_some() || h.doc.get(cutter).is_some() {
+                fails.push(format!("case {case}: n={n} r0={r0:.1} c=({cx:.1},{cz:.1}) a={a:.1} b={b:.1} along_y={along_y}: {:?}", h.log.last()));
+            }
+        }
+        // 9 of 40 failed before open curve ends could reach their face edge from further away;
+        // 3 remain (ends that stop short at a shallow angle): do not let it get worse
+        assert!(fails.len() <= 3, "{} failures:\n{}", fails.len(), fails.join("\n"));
+    }
+}
+
+/// Two overlapping prisms of different heights (the legacy path: no exact body). The low one cut
+/// out of the tall one used to give a wall whose triangles covered what the trim had cut away.
+#[test]
+fn tall_prism_minus_low_prism_has_the_right_volume() {
+    let mut h = Harness::new();
+    let prism = |h: &mut Harness, x0: f64, y0: f64, x1: f64, y1: f64, height: f64| -> Geometry {
+        h.start("Polyline");
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] {
+            h.point(x, y, 0.0);
+        }
+        h.enter();
+        let id = h.doc.objects().last().unwrap().id;
+        h.doc.clear_selection();
+        h.doc.select(id, true);
+        h.start("ExtrudeCrv");
+        h.number(height);
+        let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("not a polysurface") };
+        b.exact = None;
+        Geometry::Brep(b)
+    };
+    let low = prism(&mut h, -4.856001993885995, -5.01346063893786, 9.395997326953326, 10.898998621115526, 15.21563364309259);
+    let tall = prism(&mut h, -8.203244566389124, 2.9427689910888333, 2.2699976665336647, 14.835873793632897, 19.858461052644998);
+    let vol = |g: &Geometry| -> f64 {
+        let Geometry::Brep(b) = g else { panic!("not a polysurface") };
+        let m = b.tessellate(8, 8);
+        (0..m.triangle_count()).map(|k| { let (p, q, r) = m.triangle(k); p.dot(q.cross(r)) / 6.0 }).sum()
+    };
+    let (vl, vt) = (vol(&low), vol(&tall));
+    // the footprints overlap in x -4.856..2.270, y 2.943..10.899, up to the low prism's height
+    let common = 7.126_003 * 7.955_999 * 15.215_634;
+    let r = super::misc4::boolean_geometry_checked(&tall, &low, tri_geom::mesh_csg::BooleanOp::Difference).expect("tall minus low");
+    assert!((vol(&r) - (vt - common)).abs() < 0.5, "{} vs {}", vol(&r), vt - common);
+    let r = super::misc4::boolean_geometry_checked(&low, &tall, tri_geom::mesh_csg::BooleanOp::Difference).expect("low minus tall");
+    assert!((vol(&r) - (vl - common)).abs() < 0.5, "{} vs {}", vol(&r), vl - common);
+}
+
+#[test]
+fn height_prompts_have_a_distance_axis() {
+    #[allow(clippy::type_complexity)]
+    let cases: &[(&str, &[(f64, f64, f64)], &[f64])] = &[
+        ("Box", &[(0.0, 0.0, 0.0), (4.0, 3.0, 0.0)], &[]),
+        ("Cylinder", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Cone", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Pyramid", &[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)], &[]),
+        ("TCone", &[(0.0, 0.0, 0.0)], &[2.0]),
+        ("Tube", &[(0.0, 0.0, 0.0)], &[3.0, 2.0]),
+    ];
+    for (name, points, numbers) in cases {
+        let mut h = Harness::new();
+        h.start(name);
+        for p in points.iter() {
+            h.point(p.0, p.1, p.2);
+        }
+        for n in numbers.iter() {
+            h.number(*n);
+        }
+        let prompt = h.prompt();
+        let axis = h.runner.distance_axis(&h.doc, DVec3::Z);
+        assert!(axis.is_some_and(|(_, d)| (d.dot(DVec3::Z) - 1.0).abs() < 1e-9), "{name}: no axis at '{prompt}'");
+    }
+}
+
+/// ExtrudeCrv of a polygon is an exact solid, so a Boolean and then a MakeHole stay on the solid
+/// kernel: clean faces (no sampled trims), a true cylinder in the hole.
+#[test]
+fn extruded_prisms_boolean_and_makehole_stay_exact() {
+    let mut h = Harness::new();
+    let rect = |h: &mut Harness, x0: f64, y0: f64, x1: f64, y1: f64, z: f64| {
+        h.start("Polyline");
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)] {
+            h.point(x, y, z);
+        }
+        h.enter();
+        let id = h.doc.objects().last().unwrap().id;
+        h.doc.clear_selection();
+        h.doc.select(id, true);
+    };
+    rect(&mut h, -4.856, -5.013, 9.396, 10.899, 0.0);
+    h.start("ExtrudeCrv");
+    h.number(15.2156);
+    let low = h.doc.objects().last().unwrap().id;
+    rect(&mut h, -8.203, 2.943, 2.27, 14.836, 0.0);
+    h.start("ExtrudeCrv");
+    h.number(19.8585);
+    let tall = h.doc.objects().last().unwrap().id;
+    for id in [low, tall] {
+        let Geometry::Brep(b) = &h.doc.get(id).unwrap().geometry else { panic!("not a polysurface") };
+        assert!(b.exact.is_some(), "an extruded prism carries an exact body");
+    }
+    h.doc.clear_selection();
+    h.start("BooleanDifference");
+    h.objects(vec![tall]);
+    h.objects(vec![low]);
+    let result = h.doc.objects().filter(|o| matches!(o.geometry, Geometry::Brep(_))).last().unwrap().id;
+    let Geometry::Brep(b) = &h.doc.get(result).unwrap().geometry else { unreachable!() };
+    assert!(b.exact.is_some(), "the Boolean ran on the solid kernel; log: {:?}", h.log);
+    let planar_only = b.faces.iter().all(|f| f.loops.iter().all(|l| l.len() < 40));
+    assert!(planar_only, "no sampled trims on a polygon solid: {:?}", b.faces.iter().map(|f| f.loops.iter().map(|l| l.len()).collect::<Vec<_>>()).collect::<Vec<_>>());
+    // a hole through the thick part
+    h.start("Circle");
+    h.point(-6.5, 8.0, 0.0);
+    h.number(0.8);
+    let circle = h.doc.objects().last().unwrap().id;
+    h.doc.clear_selection();
+    h.doc.select(circle, true);
+    h.start("MakeHole");
+    h.ctx(|r, c| r.feed(Input::Pick(result, DVec3::new(-6.5, 8.0, 19.8585)), c));
+    let Geometry::Brep(b) = &h.doc.get(result).unwrap().geometry else { panic!("lost the solid: {:?}", h.log) };
+    assert!(b.exact.is_some(), "the hole was cut on the solid kernel; log: {:?}", h.log);
+    assert!(b.faces.iter().any(|f| f.surface.degree_u == 2 || f.surface.degree_v == 2), "a true cylinder wall: {:?}", b.faces.iter().map(|f| (f.surface.degree_u, f.surface.degree_v, f.surface.count_u, f.surface.count_v, f.loops.iter().map(|l| l.len()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    assert!(b.faces.iter().all(|f| f.loops.iter().all(|l| l.len() < 700)), "hole trims are not sampled by the thousand");
+}
+
+/// test_models/boolean.3dm holds a polysurface made by the old Boolean and MakeHole (sampled
+/// trims, no exact body): it is rebuilt as an exact solid.
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn a_legacy_solid_from_a_3dm_file_becomes_exact() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
+    let (state, _, _) = tri_doc::io3dm::load(&path).unwrap();
+    let brep = state.objects.values().find_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).expect("a solid in the file");
+    assert!(brep.exact.is_none());
+    let exact = tri_kernel::exactify(&brep).unwrap_or_else(|e| panic!("{e}"));
+    assert!(exact.closed && exact.exact_valid().is_some());
+    for f in &exact.faces { let bb = f.bounding_box(); eprintln!("EXACT face loops {:?} bbox {:.2?} {:.2?}", f.loops.iter().map(|l| l.len()).collect::<Vec<_>>(), bb.min, bb.max); }
+    eprintln!("EXACT faces {:?}", exact.faces.iter().map(|f| (f.surface.degree_u, f.surface.degree_v, f.loops.iter().map(|l| l.len()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    assert!(exact.faces.iter().any(|f| f.surface.degree_u == 2 || f.surface.degree_v == 2), "the hole is a true cylinder");
+}
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn legacy_boxes_cylinders_and_notched_prisms_are_rebuilt_exact() {
+    use tri_geom::NurbsCurve;
+    let vol = |b: &tri_geom::Brep| tri_kernel::Solid::from_exact(b).expect("exact").volume().unwrap();
+    // a box
+    let bx = tri_geom::Brep::cuboid(&Plane::world_xy(), 4.0, 3.0, 2.0).unwrap();
+    assert!((vol(&tri_kernel::exactify(&bx).unwrap()) - 24.0).abs() < 1e-6);
+    // a cylinder and a prism of a rounded profile, as the old ExtrudeCrv made them
+    for (curve, area) in [
+        (NurbsCurve::circle(&Plane::world_xy(), 2.0).unwrap(), std::f64::consts::PI * 4.0),
+        (NurbsCurve::polyline(vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(6.0, 0.0, 0.0), DVec3::new(6.0, 2.0, 0.0), DVec3::new(2.0, 2.0, 0.0), DVec3::new(2.0, 5.0, 0.0), DVec3::new(0.0, 5.0, 0.0), DVec3::new(0.0, 0.0, 0.0)]).unwrap(), 12.0 + 6.0),
+    ] {
+        let mut b = super::misc4::prism_brep(&curve, &Plane::from_normal(DVec3::new(0.0, 0.0, 1.5), DVec3::Z), 1.5).expect("prism");
+        b.exact = None;
+        let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{e}"));
+        assert!((vol(&e) - area * 3.0).abs() < 1e-6 * area * 3.0 + 1e-6, "{} vs {}", vol(&e), area * 3.0);
+    }
+}
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn a_legacy_pyramid_is_rebuilt_exact() {
+    let mut h = Harness::new();
+    h.start("Pyramid");
+    h.point(0.0, 0.0, 0.0);
+    h.point(3.0, 0.0, 0.0);
+    h.number(6.0);
+    let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("not a polysurface: {:?}", h.log) };
+    b.exact = None;
+    let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{e}"));
+    let v = tri_kernel::Solid::from_exact(&e).expect("exact").volume().unwrap();
+    // a square pyramid inscribed in a circle of radius 3: base 2 r^2 = 18, height 6
+    assert!((v - 18.0 * 6.0 / 3.0).abs() < 1e-6, "{v}");
+}
+
+#[cfg(feature = "kernel-solidcore")]
+#[test]
+fn legacy_cones_and_truncated_cones_are_rebuilt_exact() {
+    use std::f64::consts::PI;
+    for (name, inputs, volume) in [
+        ("Cone", vec![(0.0, 0.0, 0.0)], PI * 9.0 * 5.0 / 3.0),
+        ("TCone", vec![(0.0, 0.0, 0.0)], PI * 5.0 / 3.0 * (9.0 + 3.0 * 1.0 + 1.0)),
+    ] {
+        let mut h = Harness::new();
+        h.start(name);
+        for p in &inputs {
+            h.point(p.0, p.1, p.2);
+        }
+        if name == "Cone" {
+            h.number(3.0);
+            h.number(5.0);
+        } else {
+            h.number(3.0);
+            h.number(5.0);
+            h.number(1.0);
+        }
+        let Geometry::Brep(mut b) = h.doc.objects().last().unwrap().geometry.clone() else { panic!("{name}: not a polysurface: {:?}", h.log) };
+        b.exact = None;
+        let e = tri_kernel::exactify(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let v = tri_kernel::Solid::from_exact(&e).expect("exact").volume().unwrap();
+        assert!((v - volume).abs() < 1e-6 * volume, "{name}: {v} vs {volume}");
+    }
+}
+
+// ---- free-form solids rebuilt exact on the kernel ----
+
+#[cfg(feature = "kernel-solidcore")]
+mod freeform_exact {
+    use super::*;
+    use tri_geom::{Brep, NurbsCurve, NurbsSurface};
+    use tri_kernel::Solid;
+
+    /// The volume a fine tessellation of the polysurface's own faces encloses (where they are
+    /// oriented alike).
+    fn mesh_volume(b: &Brep) -> f64 {
+        enclosed(&b.tessellate(64, 64))
+    }
+
+    /// The volume a mesh encloses.
+    fn enclosed(m: &tri_geom::Mesh) -> f64 {
+        (0..m.triangle_count()).map(|k| {
+            let (a, b, c) = m.triangle(k);
+            a.dot(b.cross(c)) / 6.0
+        }).sum::<f64>().abs()
+    }
+
+    /// The polysurface `b` (closed, no exact body) rebuilt on the kernel: its exact volume,
+    /// checked against the tessellation of the rebuilt solid within `rel`.
+    fn rebuilt_volume(b: &Brep, rel: f64) -> f64 {
+        assert!(b.closed && b.exact.is_none(), "a closed polysurface without an exact body");
+        let exact = tri_kernel::exactify(b).unwrap_or_else(|e| panic!("not rebuilt: {e}"));
+        let solid = Solid::from_exact(&exact).expect("the rebuilt solid carries a valid exact body");
+        let v = solid.volume().unwrap();
+        let m = enclosed(&tri_kernel::export_mesh(&exact).expect("a mesh of the rebuilt solid"));
+        assert!(v > 0.0 && (v - m).abs() <= rel * m, "kernel volume {v} vs its tessellation {m}");
+        v
+    }
+
+    fn only_brep(h: &Harness) -> Brep {
+        let breps: Vec<Brep> = h.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).collect();
+        assert_eq!(breps.len(), 1, "log: {:?}", h.log);
+        breps.into_iter().next().unwrap()
+    }
+
+    /// A wobbly closed section at height `z`.
+    fn section(z: f64, r: f64, wobble: f64) -> NurbsCurve {
+        use std::f64::consts::PI;
+        let pts: Vec<DVec3> = (0..8)
+            .map(|i| {
+                let a = 2.0 * PI * i as f64 / 8.0;
+                let rr = r * (1.0 + wobble * (3.0 * a).cos());
+                DVec3::new(rr * a.cos(), rr * a.sin(), z)
+            })
+            .collect();
+        NurbsCurve::periodic(3, pts).unwrap()
+    }
+
+    /// A closed solid lofted through three wobbly closed sections and capped, as Loft and Cap
+    /// make it (no exact body yet).
+    pub(crate) fn capped_loft() -> Brep {
+        let loft = NurbsSurface::loft(&[section(0.0, 10.0, 0.15), section(8.0, 6.0, 0.1), section(15.0, 8.0, 0.2)], 3).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(loft));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let b = only_brep(&h);
+        assert!(b.exact.is_none());
+        b
+    }
+
+    #[test]
+    fn a_capped_loft_of_closed_curves_is_an_exact_solid() {
+        let b = capped_loft();
+        assert!(b.faces.iter().any(|f| f.surface.degree_u == 3 && f.surface.degree_v >= 2), "a free-form wall");
+        let v = rebuilt_volume(&b, 5e-3);
+        assert!((v - mesh_volume(&b)).abs() < 5e-3 * v, "{v} vs the legacy faces' {}", mesh_volume(&b));
+    }
+
+    #[test]
+    fn a_capped_loft_of_two_curves_is_an_exact_solid() {
+        let loft = NurbsSurface::loft(&[section(0.0, 5.0, 0.2), section(6.0, 7.0, -0.1)], 1).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(loft));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let b = only_brep(&h);
+        let v = rebuilt_volume(&b, 5e-3);
+        assert!((v - mesh_volume(&b)).abs() < 5e-3 * v, "{v} vs the legacy faces' {}", mesh_volume(&b));
+    }
+
+    #[test]
+    fn a_capped_revolved_profile_is_an_exact_solid() {
+        // a free-form profile turned once round Z: open at both ends, capped with two discs
+        let mut h = Harness::new();
+        let profile = NurbsCurve::interpolate(&[DVec3::new(6.0, 0.0, 0.0), DVec3::new(8.0, 0.0, 3.0), DVec3::new(5.0, 0.0, 7.0), DVec3::new(7.0, 0.0, 10.0)], 3).unwrap();
+        let line = h.doc.add(Geometry::Curve(profile));
+        h.doc.clear_selection();
+        h.start("Revolve");
+        h.objects(vec![line]);
+        h.option("Axis", None);
+        h.option("WorldZ", None);
+        h.point(0.0, 0.0, 0.0);
+        h.option("FullCircle", None);
+        let srf = h.doc.objects().find(|o| matches!(o.geometry, Geometry::Surface(_))).expect("the revolved surface").id;
+        h.start("Cap");
+        h.objects(vec![srf]);
+        rebuilt_volume(&only_brep(&h), 5e-3);
+    }
+
+    #[test]
+    fn a_capped_slanted_sweep_is_an_exact_solid() {
+        // a closed free-form section swept along a slanted line: the caps lie across the
+        // section's plane, not across the sweep
+        let wall = NurbsSurface::extrude(&section(0.0, 6.0, 0.25), DVec3::new(3.0, 1.0, 9.0)).unwrap();
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(wall));
+        h.start("Cap");
+        h.objects(vec![id]);
+        let v = rebuilt_volume(&only_brep(&h), 5e-3);
+        assert!(v > 100.0, "{v}");
+    }
+
+    /// A curved open surface: a loft between an arc-like and a wavy open curve.
+    fn curved_patch() -> NurbsSurface {
+        let a = NurbsCurve::interpolate(&[DVec3::new(0.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 2.0), DVec3::new(10.0, 0.0, 0.0)], 2).unwrap();
+        let b = NurbsCurve::interpolate(&[DVec3::new(0.0, 8.0, 1.0), DVec3::new(3.0, 8.0, -1.0), DVec3::new(7.0, 8.0, 2.0), DVec3::new(10.0, 8.0, 1.0)], 3).unwrap();
+        NurbsSurface::loft(&[a, b], 1).unwrap()
+    }
+
+    #[test]
+    fn extrudesrf_of_a_curved_surface_is_an_exact_solid() {
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(curved_patch()));
+        h.doc.clear_selection();
+        h.start("ExtrudeSrf");
+        h.objects(vec![id]);
+        h.option("Direction", None);
+        h.option("WorldZ", None);
+        h.number(4.0);
+        let solid = h.doc.objects().find(|o| o.geometry.is_solid()).expect("a solid from ExtrudeSrf");
+        let Geometry::Brep(b) = &solid.geometry else { panic!() };
+        let v = rebuilt_volume(b, 5e-3);
+        // extruded straight up by 4 over a patch whose plan is the 10 x 8 rectangle
+        assert!((v - 320.0).abs() < 1.0, "{v}");
+    }
+
+    #[test]
+    fn offsetsrf_solid_of_a_curved_surface_is_an_exact_solid() {
+        let mut h = Harness::new();
+        let id = h.doc.add(Geometry::Surface(curved_patch()));
+        h.doc.clear_selection();
+        h.start("OffsetSrf");
+        h.objects(vec![id]);
+        h.option("Solid", None);
+        h.number(1.0);
+        let solid = h.doc.objects().find(|o| o.geometry.is_solid()).expect("a solid from OffsetSrf");
+        let Geometry::Brep(b) = &solid.geometry else { panic!() };
+        let v = rebuilt_volume(b, 5e-3);
+        // a shell 1 thick over the patch: its volume is the patch's area less what the
+        // patch's bend takes on its concave side (a few per cent here)
+        let area: f64 = {
+            let m = tri_geom::Face::untrimmed(curved_patch()).tessellate(64, 64);
+            (0..m.triangle_count()).map(|k| {
+                let (a, b, c) = m.triangle(k);
+                (b - a).cross(c - a).length() / 2.0
+            }).sum()
+        };
+        assert!(v < area && v > 0.9 * area, "{v} vs the patch's area {area}");
+    }
+
+    #[test]
+    fn a_polysurface_with_a_hole_is_refused_not_faked() {
+        // the capped loft less one cap, said to be closed: it has an open edge
+        let mut b = capped_loft();
+        b.faces.pop();
+        b.closed = true;
+        match tri_kernel::exactify(&b) {
+            Err(tri_kernel::KernelError::Refused(why)) => assert!(!why.is_empty()),
+            other => panic!("an open polysurface must be refused: {other:?}"),
+        }
+    }
 }

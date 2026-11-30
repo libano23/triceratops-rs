@@ -882,13 +882,20 @@ pub fn brep_boolean_exact(a: &Brep, b: &Brep, op: BooleanOp, tol: f64) -> Result
         for k in [0, c.pts.len() - 1] {
             let p = c.pts[k];
             for (face, uv, other, other_uv) in [(&a.faces[c.fa], c.uva[k], &b.faces[c.fb].surface, c.uvb[k]), (&b.faces[c.fb], c.uvb[k], &a.faces[c.fa].surface, c.uva[k])] {
-                let Some((ea, eb, t)) = nearest_loop_edge(face, uv, snap) else { continue };
-                let (_, q) = refine_on_edge(face, ea, eb, t, other, Some(other_uv), snap);
+                // a wider search only where the close one finds no edge (an end that stopped well short)
+                let Some(((ea, eb, t), reach)) = nearest_loop_edge(face, uv, snap).map(|e| (e, snap)).or_else(|| nearest_loop_edge(face, uv, snap * 6.0).map(|e| (e, snap * 6.0))) else { continue };
+                let (_, q) = refine_on_edge(face, ea, eb, t, other, Some(other_uv), reach);
                 let gap = {
                     let (u, v) = other.closest_uv_from(q, other_uv.x, other_uv.y);
                     (other.point_at(u, v) - q).length()
                 };
-                if gap < tol && (q - p).length() < snap * 5.0 {
+                // beyond the close search the end must be a continuation: the move follows the curve's heading
+                let continues = reach <= snap || {
+                    let inner = c.pts[if k == 0 { (c.pts.len() - 1).min(8) } else { c.pts.len().saturating_sub(9) }];
+                    let (heading, step) = ((p - inner).normalize_or_zero(), (q - p).normalize_or_zero());
+                    heading.dot(step) > 0.7
+                };
+                if gap < tol && continues && (q - p).length() < if reach > snap { reach } else { snap * 5.0 } {
                     if debug && (q - p).length() > snap {
                         eprintln!("  end moved onto its face edge: ({:.4},{:.4},{:.4}) -> ({:.4},{:.4},{:.4})", p.x, p.y, p.z, q.x, q.y, q.z);
                     }

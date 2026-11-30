@@ -346,7 +346,7 @@ fn rebuild_face(face: &Face, polys: &[&TaggedPolygon], diag: f64, label: &str) -
                     }
                 }
             }
-            inserts.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap());
+            inserts.sort_by(|p, q| p.0.total_cmp(&q.0));
             inserts.dedup_by_key(|x| x.1);
             for (_, c) in inserts {
                 if out.last() != Some(&c) {

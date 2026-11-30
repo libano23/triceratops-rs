@@ -144,7 +144,9 @@ what it made), `locust_set_values` (move sliders, change a formula or a script b
 - A long operation (a big Boolean, a heavy Locust solve) answers when it ends and sends
   progress meanwhile; `cancel` stops it, and so does Esc in the window.
 - Commands that would open a dialog do not: Loft uses its default options, and commands that
-  need a file (Open, Save, Import, Export) are refused.
+  need a file (Open, Save, Import, Export) are refused, and so are the ones that run programs or
+  scripts (Run, RunPythonScript, LoadScript, RunScript, ReadCommandFile) or change the working
+  folder.
 - Only programs running as you on the same computer can connect; nothing listens on the
   network. **Options > AI Assistants** switches it off, and the status bar shows
   *Assistant connected* while an assistant is attached.
@@ -252,6 +254,7 @@ cannot be read (SKP, SAT, DGN, E57, binary FBX, ...) give a message naming an al
 | `crates/geom` (`tri-geom`) | NURBS kernel: curves, surfaces, trimmed faces and B-reps, meshes, exact Booleans (`brep_boolean_exact.rs`), surface projection and region splitting (`surface_ops.rs`) |
 | `crates/doc` (`tri-doc`) | Document model, layers, undo, history, the native format, and the import/export registry in `formats/` |
 | `crates/app` (`triceratops`) | The application: wgpu renderer, egui interface, docking, themes, the command system and every command |
+| `crates/kernel` (`tri-kernel`) | The exact solid kernel (solidcore): exact solids, Booleans, conversion to and from B-reps |
 | `crates/on3dm` | Rust bindings to the vendored openNURBS library for `.3dm` files |
 
 `docs/FEATURES.md` describes the implemented features command by command.

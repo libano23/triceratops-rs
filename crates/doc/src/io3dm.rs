@@ -173,6 +173,16 @@ fn from_geometry(g: &Geometry) -> on3dm::Geometry {
 
 /// Save the document as a `.3dm` file. Returns the number of objects written.
 pub fn save(doc: &Document, path: &Path, only_selected: bool) -> Result<usize> {
+    // the file is written beside the target and renamed over it (see `io::atomic_write`)
+    let mut written = 0;
+    crate::io::atomic_write(path, |tmp| {
+        written = save_file(doc, tmp, only_selected).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+        Ok(())
+    })?;
+    Ok(written)
+}
+
+fn save_file(doc: &Document, path: &Path, only_selected: bool) -> Result<usize> {
     let layers: Vec<on3dm::Layer> = doc
         .layers()
         .iter()

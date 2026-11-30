@@ -160,7 +160,7 @@ fn nearest_naked_loop(m: &Mesh, p: DVec3) -> Option<Vec<DVec3>> {
     loops.into_iter().min_by(|a, b| {
         let da = a.iter().map(|q| (*q - p).length()).fold(f64::INFINITY, f64::min);
         let db = b.iter().map(|q| (*q - p).length()).fold(f64::INFINITY, f64::min);
-        da.partial_cmp(&db).unwrap()
+        da.total_cmp(&db)
     })
 }
 
@@ -204,7 +204,7 @@ pub fn bridge() -> SeqCmd {
         if n2.dot(axis) < 0.0 {
             r2.reverse();
         }
-        let start = (0..n).min_by(|&i, &j| (r2[i] - r1[0]).length().partial_cmp(&(r2[j] - r1[0]).length()).unwrap()).unwrap_or(0);
+        let start = (0..n).min_by(|&i, &j| (r2[i] - r1[0]).length().total_cmp(&(r2[j] - r1[0]).length())).unwrap_or(0);
         r2.rotate_left(start);
         let segs = a[2].number().round().max(1.0) as usize;
         let mut m = Mesh::new();
@@ -244,7 +244,7 @@ pub fn inset() -> SeqCmd {
         let Some(m) = mesh_of(ctx, *id) else { return Step::Cancelled };
         let d = a[1].number();
         // nearest triangle to the pick (planar neighbours with the same normal are inset together)
-        let Some(t0) = (0..m.triangle_count()).min_by(|&i, &j| { let (p0, q0, r0) = m.triangle(i); let (p1, q1, r1) = m.triangle(j); ((p0 + q0 + r0) / 3.0 - *p).length().partial_cmp(&((p1 + q1 + r1) / 3.0 - *p).length()).unwrap() }) else { return Step::Cancelled };
+        let Some(t0) = (0..m.triangle_count()).min_by(|&i, &j| { let (p0, q0, r0) = m.triangle(i); let (p1, q1, r1) = m.triangle(j); ((p0 + q0 + r0) / 3.0 - *p).length().total_cmp(&((p1 + q1 + r1) / 3.0 - *p).length()) }) else { return Step::Cancelled };
         let (p0, q0, r0) = m.triangle(t0);
         let n0 = (q0 - p0).cross(r0 - p0).normalize_or(DVec3::Z);
         let plane_d = p0.dot(n0);
@@ -563,13 +563,13 @@ pub fn slide() -> SeqCmd {
     SeqCmd::new(vec![Ask::Pick("Select mesh near a vertex", ObjFilter::Mesh), Ask::Distance("Slide distance (along the nearest edge)", 0.5)], |a, ctx| {
         let Ans::Pick(id, p) = &a[0] else { return Step::Cancelled };
         let Some(mut m) = mesh_of(ctx, *id) else { return Step::Cancelled };
-        let Some(vi) = (0..m.vertices.len()).min_by(|&i, &j| (m.vertices[i] - *p).length().partial_cmp(&(m.vertices[j] - *p).length()).unwrap()) else { return Step::Cancelled };
+        let Some(vi) = (0..m.vertices.len()).min_by(|&i, &j| (m.vertices[i] - *p).length().total_cmp(&(m.vertices[j] - *p).length())) else { return Step::Cancelled };
         let v = m.vertices[vi];
         let edges = m.edges();
         let Some(e) = edges.iter().filter(|e| e.0 as usize == vi || e.1 as usize == vi).min_by(|a, b| {
             let da = (m.vertices[if a.0 as usize == vi { a.1 } else { a.0 } as usize] - *p).length();
             let db = (m.vertices[if b.0 as usize == vi { b.1 } else { b.0 } as usize] - *p).length();
-            da.partial_cmp(&db).unwrap()
+            da.total_cmp(&db)
         }) else { return Step::Cancelled };
         let other = m.vertices[if e.0 as usize == vi { e.1 } else { e.0 } as usize];
         let d = (other - v).normalize_or(DVec3::X);
@@ -615,7 +615,7 @@ pub fn extrude_subd() -> SeqCmd {
         let Ans::Pick(id, p) = &a[0] else { return Step::Cancelled };
         let Some(m) = mesh_of(ctx, *id) else { return Step::Cancelled };
         let d = a[1].number();
-        let Some(t0) = (0..m.triangle_count()).min_by(|&i, &j| { let (p0, q0, r0) = m.triangle(i); let (p1, q1, r1) = m.triangle(j); ((p0 + q0 + r0) / 3.0 - *p).length().partial_cmp(&((p1 + q1 + r1) / 3.0 - *p).length()).unwrap() }) else { return Step::Cancelled };
+        let Some(t0) = (0..m.triangle_count()).min_by(|&i, &j| { let (p0, q0, r0) = m.triangle(i); let (p1, q1, r1) = m.triangle(j); ((p0 + q0 + r0) / 3.0 - *p).length().total_cmp(&((p1 + q1 + r1) / 3.0 - *p).length()) }) else { return Step::Cancelled };
         let (p0, q0, r0) = m.triangle(t0);
         let n0 = (q0 - p0).cross(r0 - p0).normalize_or(DVec3::Z);
         let plane_d = p0.dot(n0);

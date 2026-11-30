@@ -574,6 +574,12 @@ pub trait Command {
     fn base_point(&self) -> Option<DVec3> {
         None
     }
+    /// A line a pending distance is measured along (origin, direction). The cursor then means
+    /// the point of that line nearest the view ray, so a distance can be dragged out in a
+    /// perspective view even where nothing is there to snap to.
+    fn distance_axis(&self, _doc: &Document) -> Option<(DVec3, DVec3)> {
+        None
+    }
 }
 
 /// Drives the active command, keeps the current prompt and echoes prompts to history.
@@ -680,6 +686,19 @@ impl CommandRunner {
         self.active.as_ref().and_then(|(_, c)| c.base_point())
     }
 
+    /// The line the pending distance prompt is measured along, if the command has one.
+    pub fn distance_axis(&self, doc: &Document, up: DVec3) -> Option<(DVec3, DVec3)> {
+        let p = self.prompt.as_ref().filter(|p| matches!(p.kind, PromptKind::PointOrNumber))?;
+        let cmd = self.active.as_ref().map(|(_, c)| c)?;
+        if let Some(axis) = cmd.distance_axis(doc) {
+            return Some(axis);
+        }
+        // the height of a solid, from the base the command has: along the construction plane's normal
+        let msg = p.msg.to_lowercase();
+        let height = msg.starts_with("height") || msg.starts_with("extrusion distance") || (msg.starts_with("end of ") && ["cylinder", "cone", "pyramid", "tube"].iter().any(|k| msg.contains(k)));
+        height.then(|| cmd.base_point().map(|b| (b, up))).flatten()
+    }
+
     pub fn preview(&self, cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {
         let Some((_, cmd)) = self.active.as_ref() else { return Vec::new() };
         let mut out = cmd.preview(cursor, doc);
@@ -737,7 +756,9 @@ impl CommandRunner {
             ctx.log(format!("The {name} command is not implemented in triceratops yet."));
             return;
         };
-        self.last_command = Some(name.to_string());
+        if !matches!(name, "Undo" | "Redo") {
+            self.last_command = Some(name.to_string());
+        }
         self.recorded.clear();
         self.finished = None;
         self.ambient = Some(previews::Ambient::of(ctx));

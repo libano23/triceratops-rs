@@ -155,6 +155,20 @@ impl ExtrudeSrfCmd {
             .opts([opt("Direction"), optv("BothSides", yesno(self.both_sides)), optv("Solid", yesno(self.solid)), optv("DeleteInput", yesno(self.delete_input))])
     }
 
+    /// A point and the direction the distance is measured along: the first face's sample point
+    /// and its normal, or the chosen direction.
+    fn axis_of(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
+        let first = self.ids.first().and_then(|id| faces_of(doc, *id)).and_then(|f| f.into_iter().next())?;
+        let (p, n) = first.sample();
+        Some((p, self.direction.unwrap_or(n)))
+    }
+
+    /// The extrusion distance a point stands for.
+    fn distance_to(&self, doc: &Document, c: DVec3) -> Option<f64> {
+        let (p, n) = self.axis_of(doc)?;
+        Some((c - p).dot(n))
+    }
+
     fn build(&self, doc: &Document, h: f64) -> Vec<Brep> {
         let tol = doc.settings.absolute_tolerance.max(1e-6) * 10.0;
         let mut out = Vec::new();
@@ -221,7 +235,13 @@ impl Command for ExtrudeSrfCmd {
                 }
                 self.prompt(ctx).step()
             }
-            Input::Number(h) | Input::Point(DVec3 { z: h, .. }) if !self.ids.is_empty() => {
+            Input::Number(_) | Input::Point(_) if !self.ids.is_empty() => {
+                // a number is the distance; a point is measured along the extrusion direction, as the preview does
+                let h = match input {
+                    Input::Number(h) => h,
+                    Input::Point(p) => self.distance_to(ctx.doc, p).unwrap_or(0.0),
+                    _ => 0.0,
+                };
                 if h.abs() < 1e-9 {
                     return Step::Cancelled;
                 }
@@ -244,11 +264,12 @@ impl Command for ExtrudeSrfCmd {
         }
     }
     fn preview(&self, cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {
-        let Some(c) = cursor else { return vec![] };
-        let Some(first) = self.ids.first().and_then(|id| faces_of(doc, *id)).and_then(|f| f.into_iter().next()) else { return vec![] };
-        let (p, n) = first.sample();
-        let h = (c - p).dot(self.direction.unwrap_or(n));
+        let Some(h) = cursor.and_then(|c| self.distance_to(doc, c)) else { return vec![] };
         self.build(doc, h).into_iter().map(Preview::Brep).collect()
+    }
+    fn distance_axis(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
+        let (p, n) = self.axis_of(doc)?;
+        Some((p, n))
     }
 }
 

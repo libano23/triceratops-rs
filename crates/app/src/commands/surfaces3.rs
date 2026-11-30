@@ -316,7 +316,7 @@ pub fn match_srf() -> SeqCmd {
         let (v0, v1) = s.domain_v();
         let mid = |a: f64, b: f64| (a + b) * 0.5;
         let cands = [((s.point_at(u0, mid(v0, v1)) - *p1).length(), 0usize), ((s.point_at(u1, mid(v0, v1)) - *p1).length(), 1), ((s.point_at(mid(u0, u1), v0) - *p1).length(), 2), ((s.point_at(mid(u0, u1), v1) - *p1).length(), 3)];
-        let edge = cands.iter().min_by(|a, b| a.0.partial_cmp(&b.0).unwrap()).unwrap().1;
+        let edge = cands.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
         let (nu, nv) = (s.count_u, s.count_v);
         let idx: Vec<usize> = match edge {
             0 => (0..nv).collect(),
@@ -1449,7 +1449,7 @@ pub fn point_cloud_section(contour: bool) -> SeqCmd {
                 return None;
             }
             // order along the plane's x axis
-            sel.sort_by(|p, q| (*p - plane.origin).dot(plane.x_axis).partial_cmp(&(*q - plane.origin).dot(plane.x_axis)).unwrap());
+            sel.sort_by(|p, q| (*p - plane.origin).dot(plane.x_axis).total_cmp(&(*q - plane.origin).dot(plane.x_axis)));
             NurbsCurve::polyline(sel).ok()
         };
         let bb = tri_geom::BoundingBox::from_points(&pts);

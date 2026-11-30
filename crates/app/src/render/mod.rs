@@ -141,6 +141,18 @@ impl Batch {
         self.points.push(PointInstance { pos: p.as_vec3().to_array(), size, color });
     }
 
+    /// Number of depth-tested line vertices so far (a mark for `xray_from`).
+    pub fn line_mark(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Turn the depth-tested lines added since `mark` into x-ray lines, so they stay visible
+    /// through shaded surfaces (command previews).
+    pub fn xray_from(&mut self, mark: usize) {
+        let moved: Vec<LineVertex> = self.lines.drain(mark..).collect();
+        self.xray_lines.extend(moved);
+    }
+
     pub fn xray_line(&mut self, a: DVec3, b: DVec3, color: [f32; 4]) {
         self.xray_lines.push(LineVertex { pos: a.as_vec3().to_array(), color });
         self.xray_lines.push(LineVertex { pos: b.as_vec3().to_array(), color });

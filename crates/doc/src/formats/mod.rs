@@ -350,8 +350,34 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     // walk local file headers
     let mut pos = 0usize;
-    let u16 = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
-    let u32 = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    // a damaged or hostile archive can say anything: every read is bounds-checked (zeros past the end)
+    let u16 = |b: &[u8], i: usize| b.get(i..i.saturating_add(2)).map_or(0, |s| u16::from_le_bytes([s[0], s[1]]) as usize);
+    let u32 = |b: &[u8], i: usize| b.get(i..i.saturating_add(4)).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
+    let sub = |b: &[u8], from: usize, to: usize| -> Vec<u8> { b.get(from.min(b.len())..to.min(b.len()).max(from.min(b.len()))).unwrap_or_default().to_vec() };
+    // the largest entry read: a zip bomb stops here instead of filling memory
+    const MAX_ENTRY: u64 = 512 << 20;
+    // and the whole archive: entries can all point at one small stream, so a count of entries is no bound
+    let budget = std::cell::Cell::new(1u64 << 30);
+    let spend = |n: usize| -> Result<()> {
+        let left = budget.get().checked_sub(n as u64);
+        match left {
+            Some(l) => {
+                budget.set(l);
+                Ok(())
+            }
+            None => bail!("the zip archive expands to more than 1 GiB"),
+        }
+    };
+    let inflate = |data: &[u8]| -> Result<Vec<u8>> {
+        let mut v = Vec::new();
+        let cap = budget.get().min(MAX_ENTRY);
+        flate2::read::DeflateDecoder::new(data).take(cap + 1).read_to_end(&mut v).context("inflating zip entry")?;
+        if v.len() as u64 > cap {
+            bail!("a zip entry is larger than the {} MiB allowed", cap >> 20);
+        }
+        spend(v.len())?;
+        Ok(v)
+    };
     // prefer the central directory for sizes (data descriptors may hide them locally)
     let mut central: std::collections::HashMap<String, (usize, usize, usize, usize)> = std::collections::HashMap::new();
     if let Some(eocd) = bytes.len().checked_sub(22).and_then(|start| (0..=start).rev().find(|&i| bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])) {
@@ -369,7 +395,7 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
             let elen = u16(bytes, p + 30);
             let clen = u16(bytes, p + 32);
             let off = u32(bytes, p + 42);
-            let name = String::from_utf8_lossy(&bytes[p + 46..p + 46 + nlen]).to_string();
+            let name = String::from_utf8_lossy(&sub(bytes, p + 46, p + 46 + nlen)).to_string();
             central.insert(name, (off, method, csize, usize_));
             p += 46 + nlen + elen + clen;
         }
@@ -382,15 +408,13 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
             let nlen = u16(bytes, off + 26);
             let elen = u16(bytes, off + 28);
             let start = off + 30 + nlen + elen;
-            let data = &bytes[start..(start + csize).min(bytes.len())];
+            let data = sub(bytes, start, start.saturating_add(csize));
             let content = match method {
-                0 => data.to_vec(),
-                8 => {
-                    let mut d = flate2::read::DeflateDecoder::new(data);
-                    let mut v = Vec::new();
-                    d.read_to_end(&mut v).context("inflating zip entry")?;
-                    v
+                0 => {
+                    spend(data.len())?;
+                    data
                 }
+                8 => inflate(&data)?,
                 m => bail!("zip compression method {m} is not supported"),
             };
             out.push((name, content));
@@ -402,21 +426,19 @@ pub fn zip_read(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         let csize = u32(bytes, pos + 18);
         let nlen = u16(bytes, pos + 26);
         let elen = u16(bytes, pos + 28);
-        let name = String::from_utf8_lossy(&bytes[pos + 30..pos + 30 + nlen]).to_string();
+        let name = String::from_utf8_lossy(&sub(bytes, pos + 30, pos + 30 + nlen)).to_string();
         let start = pos + 30 + nlen + elen;
-        let data = &bytes[start..(start + csize).min(bytes.len())];
+        let data = sub(bytes, start, start.saturating_add(csize));
         let content = match method {
-            0 => data.to_vec(),
-            8 => {
-                let mut d = flate2::read::DeflateDecoder::new(data);
-                let mut v = Vec::new();
-                d.read_to_end(&mut v).context("inflating zip entry")?;
-                v
+            0 => {
+                spend(data.len())?;
+                data
             }
+            8 => inflate(&data)?,
             m => bail!("zip compression method {m} is not supported"),
         };
         out.push((name, content));
-        pos = start + csize;
+        pos = start.saturating_add(csize);
     }
     Ok(out)
 }

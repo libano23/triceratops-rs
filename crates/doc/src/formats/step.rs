@@ -317,7 +317,23 @@ impl Reader {
         NurbsCurve::new(degree, cps, w, kv).ok()
     }
 
+    /// A curve entity; trimmed and composite curves refer to curves, so a file in which they refer
+    /// to each other is cut off at a fixed depth instead of recursing until the stack is gone.
     fn curve(&self, id: usize) -> Option<NurbsCurve> {
+        thread_local! {
+            static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let depth = DEPTH.with(|d| d.get());
+        if depth >= 24 {
+            return None;
+        }
+        DEPTH.with(|d| d.set(depth + 1));
+        let out = self.curve_at(id);
+        DEPTH.with(|d| d.set(depth));
+        out
+    }
+
+    fn curve_at(&self, id: usize) -> Option<NurbsCurve> {
         let e = self.get(id)?;
         if e.has("B_SPLINE_CURVE") || e.has("B_SPLINE_CURVE_WITH_KNOTS") {
             return self.bspline_curve(e);
@@ -629,7 +645,7 @@ impl Reader {
         // outer loop first
         if loops_uv.len() > 1 {
             let area = |l: &Vec<DVec2>| l.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>().abs();
-            let (imax, _) = loops_uv.iter().enumerate().max_by(|a, b| area(a.1).partial_cmp(&area(b.1)).unwrap()).unwrap();
+            let (imax, _) = loops_uv.iter().enumerate().max_by(|a, b| area(a.1).total_cmp(&area(b.1))).unwrap();
             loops_uv.swap(0, imax);
         }
         // the outer loop runs counter-clockwise in (u, v) and holes clockwise, whatever order the

@@ -47,7 +47,25 @@ pub fn save(doc: &Document, path: &Path) -> Result<()> {
         state: without_stale_exact_bodies(doc.state.clone()),
     };
     let json = serde_json::to_string(&data)?;
-    std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?;
+    atomic_write(path, |tmp| {
+        use std::io::Write;
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })
+}
+
+/// Write a file through `write` to a temporary sibling, then rename it over `path`: a crash or a
+/// full disk in the middle leaves the previous file untouched instead of a truncated one.
+pub fn atomic_write(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let tmp = path.with_file_name(format!("{name}.part"));
+    let done = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow::Error::new(e).context(format!("writing {}", path.display())));
+    }
     Ok(())
 }
 
@@ -56,6 +74,12 @@ pub fn load(path: &Path) -> Result<(State, Settings)> {
     let data: FileData = serde_json::from_str(&text).context("parsing document")?;
     if data.format != "triceratops" {
         bail!("not a triceratops document");
+    }
+    if let Some(id) = data.state.first_inconsistent() {
+        bail!("damaged document: object {id} has inconsistent geometry");
+    }
+    if data.state.has_inconsistent_block() {
+        bail!("damaged document: a block has inconsistent geometry");
     }
     if data.version > FILE_VERSION {
         bail!("document version {} is newer than supported {}", data.version, FILE_VERSION);

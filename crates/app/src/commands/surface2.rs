@@ -258,7 +258,16 @@ impl Command for Sweep1Cmd {
                 let Some(rail) = self.rail.and_then(|r| curve_of(ctx.doc, r)) else { return Step::Cancelled };
                 let mut out = Vec::new();
                 for pid in ids {
-                    if let Some(s) = curve_of(ctx.doc, pid).and_then(|p| sweep1_surface(&p, &rail, false)) {
+                    let Some(profile) = curve_of(ctx.doc, pid) else { continue };
+                    // a closed section along a helix is a thread: the kernel's exact screw, capped
+                    #[cfg(feature = "kernel-solidcore")]
+                    if profile.is_closed() && !rail.is_closed() {
+                        if let Some(b) = tri_kernel::fit_helix(&rail).and_then(|h| tri_kernel::screw_solid(&profile, &h).ok()).and_then(|s| s.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE).ok()) {
+                            out.push(Geometry::Brep(b));
+                            continue;
+                        }
+                    }
+                    if let Some(s) = sweep1_surface(&profile, &rail, false) {
                         out.push(Geometry::Surface(s));
                     }
                 }
@@ -348,6 +357,13 @@ pub struct PipeCmd {
 /// The pipe of radius `r` around `rail`, capped flat at both ends when `cap` and the rail is open
 /// (a solid polysurface), otherwise an open surface.
 fn pipe_geometry(rail: &NurbsCurve, r: f64, cap: bool) -> Option<Geometry> {
+    // along a line or an arc the pipe is an exact solid
+    #[cfg(feature = "kernel-solidcore")]
+    if cap && !rail.is_closed() {
+        if let Ok(b) = tri_kernel::pipe_solid(rail, r.abs()).and_then(|s| s.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE)) {
+            return Some(Geometry::Brep(b));
+        }
+    }
     let (t0, _) = rail.domain();
     let plane = Plane::from_normal(rail.start_point(), rail.tangent_at(t0));
     let circle = NurbsCurve::circle(&plane, r.abs()).ok()?;
@@ -577,7 +593,7 @@ impl Command for ExtendSrfCmd {
                 let side = sides.iter().min_by(|a, b| {
                     let da = (a.1.point_at(a.1.closest_parameter(pick)) - pick).length();
                     let db = (b.1.point_at(b.1.closest_parameter(pick)) - pick).length();
-                    da.partial_cmp(&db).unwrap()
+                    da.total_cmp(&db)
                 }).map(|x| x.0).unwrap_or(0);
                 // extend row curves of the surface and loft them back
                 let rows: Vec<NurbsCurve> = match side {

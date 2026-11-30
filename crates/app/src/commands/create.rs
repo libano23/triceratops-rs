@@ -2263,6 +2263,12 @@ impl ExtrudeCmd {
                     let mut b = Brep::new(vec![Face::untrimmed(side), cap0, cap1]);
                     b.orient_outward();
                     b.closed = true;
+                    // a straight prism of a planar curve is an exact solid, so Booleans and holes
+                    // on it use the solid kernel (clean faces, true cylinders)
+                    let mid = start.transformed(&glam::DAffine3::from_translation(dir * (len * 0.5)));
+                    if let Some(pl) = curve_plane(&mid).filter(|p| p.z_axis.dot(dir.normalize_or_zero()).abs() > 1.0 - 1e-9) {
+                        b = super::exact_solids::prism(b, &mid, &pl, len.abs() * 0.5);
+                    }
                     out.push(Geometry::Brep(b));
                     continue;
                 }
@@ -2298,6 +2304,10 @@ impl ExtrudeCmd {
 }
 
 impl Command for ExtrudeCmd {
+    fn distance_axis(&self, doc: &Document) -> Option<(DVec3, DVec3)> {
+        let c = self.curves.first().and_then(|id| doc.get(*id))?.geometry.as_curve()?;
+        Some((self.base(doc), self.dir_for(c)))
+    }
     fn start(&mut self, ctx: &mut CmdCtx) -> Step {
         self.cplane = ctx.cplane;
         self.solid = ctx.mem_bool("ExtrudeCrv.Solid", true);
