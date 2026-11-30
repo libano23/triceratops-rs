@@ -1397,6 +1397,8 @@ fn history_cage_and_holes() {
     h.number(2.0);
     assert_eq!(h.doc.state.history.holes.len(), 1);
     let hole_curve = h.doc.state.history.holes[0].curves[0];
+    // the definition curve stays selectable: MoveHole and the others pick it
+    assert!(h.doc.is_selectable(h.doc.get(hole_curve).unwrap()), "the hole curve is locked");
     let v1 = Document::volume_of(&h.doc.get(bid).unwrap().geometry).unwrap().0;
     assert!((v1 - (2000.0 - std::f64::consts::PI * 4.0 * 5.0)).abs() < 5.0, "volume {v1}");
     h.start("CopyHole");

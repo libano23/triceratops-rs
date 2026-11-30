@@ -7,6 +7,12 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## Unreleased
 
+### Fixed
+
+* The definition curve of a hole (MakeHole, RoundHole) is no longer locked, so it can be selected
+  again; MoveHole, CopyHole and the other hole commands pick it. A curve already locked by an
+  older version can be unlocked with Unlock.
+
 ### No solid that is not exact
 
 * A command that would make or close a solid the solid kernel cannot represent is refused and
