@@ -434,10 +434,13 @@ impl Theme {
         v.selection.stroke = egui::Stroke::new(1.0_f32, c32(u.text_on_accent));
         v.hyperlink_color = c32(u.accent);
         v.override_text_color = None;
-        v.window_shadow = egui::epaint::Shadow::NONE;
-        v.popup_shadow = egui::epaint::Shadow::NONE;
-        v.window_corner_radius = egui::CornerRadius::same(u.rounding.max(3));
-        v.menu_corner_radius = egui::CornerRadius::same(if u.region_gap > 0.0 { u.rounding } else { 0 });
+        // floating things (windows, menus, tooltips) lift off the editor with a soft shadow and
+        // rounder corners; the regions themselves stay flat
+        let shadow = |blur: u8, alpha: u8| egui::epaint::Shadow { offset: [0, 4], blur, spread: 0, color: Color32::from_black_alpha(alpha) };
+        v.window_shadow = shadow(18, if self.dark { 110 } else { 55 });
+        v.popup_shadow = shadow(12, if self.dark { 100 } else { 50 });
+        v.window_corner_radius = egui::CornerRadius::same(u.rounding.max(8));
+        v.menu_corner_radius = egui::CornerRadius::same(u.rounding.max(6));
         v.text_cursor.stroke.color = c32(u.text);
         v
     }
@@ -450,7 +453,8 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
     let s = theme.ui.font_size;
     style.spacing.item_spacing = egui::vec2(4.0, 3.0);
     style.spacing.button_padding = if theme.ui.region_gap > 0.0 { egui::vec2(7.0, 3.0) } else { egui::vec2(5.0, 2.0) };
-    style.spacing.menu_margin = egui::Margin::same(4);
+    style.spacing.menu_margin = egui::Margin::same(6);
+    style.spacing.window_margin = egui::Margin::same(14);
     style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(s));
     style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(s));
     style.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(s));

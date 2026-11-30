@@ -7,6 +7,12 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## Unreleased
 
+### Changed
+
+* Dialogs and menus are less cramped: windows have a wider margin, rounder corners and a soft
+  shadow, their rows and buttons are taller with more space between them, drop-down menus have
+  roomier items, and the menu bar titles sit further apart.
+
 ### Fixed
 
 * Curved faces cut obliquely (the mitres of a fillet, a long strip of cylinder) were shown with
