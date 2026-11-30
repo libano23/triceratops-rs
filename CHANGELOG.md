@@ -9,6 +9,10 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ### Fixed
 
+* Curved faces cut obliquely (the mitres of a fillet, a long strip of cylinder) were shown with
+  long flat triangles joining their two ends: ragged, segmented mitres, up to 7% of the area missing
+  and faces that seemed to vanish as the view turned. The display mesh now keeps its samples
+  evenly spread in both directions.
 * ExtrudeSrf: a clicked distance point is measured along the extrusion direction, as the
   preview shows it; it used to read the point's z, which is 0 on a construction plane, so the
   command was cancelled after a correct preview. It also drags in Perspective.

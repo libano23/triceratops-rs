@@ -7,7 +7,7 @@
 
 use glam::{DVec2, DVec3};
 
-use crate::{Brep, Face, Mesh, NurbsSurface};
+use crate::{Brep, Face, Mesh, NurbsCurve, NurbsSurface};
 
 /// Density of a display mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,8 +138,31 @@ impl Face {
         if planar {
             return self.tessellate(1, 1);
         }
-        let us = s.display_params(true, d);
-        let vs = s.display_params(false, d);
+        let mut us = s.display_params(true, d);
+        let mut vs = s.display_params(false, d);
+        // a direction the surface is straight in has one segment per span: a trimmed face then gets
+        // no interior samples and the triangulation joins its far ends with long flat triangles that
+        // cut the curved direction short; keep the samples no more than 4 apart as often as the other's
+        let len_of = |c: &NurbsCurve| c.span_samples(8).windows(2).map(|w| (w[1] - w[0]).length()).sum::<f64>().max(1e-9);
+        let (u0, u1) = s.domain_u();
+        let (v0, v1) = s.domain_v();
+        let lu = len_of(&s.isocurve_v((v0 + v1) * 0.5));
+        let lv = len_of(&s.isocurve_u((u0 + u1) * 0.5));
+        let (gu, gv) = (lu / us.len().saturating_sub(1).max(1) as f64, lv / vs.len().saturating_sub(1).max(1) as f64);
+        let densify = |p: &mut Vec<f64>, len: f64, own: f64, other: f64| {
+            if own > 4.0 * other && p.len() >= 2 {
+                let n = ((len / (4.0 * other)).ceil() as usize).clamp(1, 256);
+                let (a, b) = (p[0], p[p.len() - 1]);
+                let mut out: Vec<f64> = (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect();
+                // keep the original samples too (knots and creases)
+                out.extend(p.iter().copied());
+                out.sort_by(|x, y| x.total_cmp(y));
+                out.dedup_by(|x, y| (*x - *y).abs() < 1e-9 * (b - a).abs().max(1e-12));
+                *p = out;
+            }
+        };
+        densify(&mut vs, lv, gv, gu);
+        densify(&mut us, lu, gu, gv);
         let loops: Vec<Vec<DVec2>> = self.loops.iter().map(|l| self.display_loop(l, d)).collect();
         let (uv, tris) = self.trimmed_triangulation(&loops, &us, &vs);
         self.mesh_from_uv(&uv, &tris)
@@ -254,6 +277,25 @@ mod tests {
         // the straight direction stays a single segment per span
         let vs = s.display_params(false, &d);
         assert_eq!(vs.len(), 2);
+    }
+
+    /// A quarter of a long cylinder cut off obliquely at both ends (the wall of a mitred fillet):
+    /// the straight direction has no interior samples, and the triangulation used to join the two
+    /// end arcs with long flat triangles that cut the curve short.
+    #[test]
+    fn a_long_obliquely_trimmed_strip_keeps_its_area() {
+        let s = NurbsSurface::cylinder(&Plane::world_xy(), 1.0, 12.0).unwrap();
+        let (u0, u1) = s.domain_u();
+        let (v0, v1) = s.domain_v();
+        let (a, b) = (u0, u0 + (u1 - u0) * 0.25);
+        let dv = v1 - v0;
+        let loops = vec![vec![DVec2::new(a, v0 + dv * 0.0), DVec2::new(b, v0 + dv * 0.08), DVec2::new(b, v0 + dv * 1.0), DVec2::new(a, v0 + dv * 0.92)]];
+        let face = Face { surface: s, loops };
+        let d = MeshDensity::for_size(face.bounding_box().diagonal());
+        let area = |m: &Mesh| -> f64 { (0..m.triangle_count()).map(|t| { let (p, q, r) = m.triangle(t); 0.5 * (q - p).cross(r - p).length() }).sum() };
+        let shown = area(&face.display_mesh(&d));
+        let fine = area(&face.tessellate(64, 64));
+        assert!((shown - fine).abs() < 0.005 * fine, "display {shown} vs fine {fine}");
     }
 
     #[test]
