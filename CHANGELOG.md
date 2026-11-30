@@ -5,27 +5,13 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
-## Unreleased
+## 0.6.0 - 2026-11-30
 
 ### Changed
 
 * Dialogs and menus are less cramped: windows have a wider margin, rounder corners and a soft
   shadow, their rows and buttons are taller with more space between them, drop-down menus have
   roomier items, and the menu bar titles sit further apart.
-
-### Fixed
-
-* Curved faces cut obliquely (the mitres of a fillet, a long strip of cylinder) were shown with
-  long flat triangles joining their two ends: ragged, segmented mitres, up to 7% of the area missing
-  and faces that seemed to vanish as the view turned. The display mesh now keeps its samples
-  evenly spread in both directions.
-* ExtrudeSrf: a clicked distance point is measured along the extrusion direction, as the
-  preview shows it; it used to read the point's z, which is 0 on a construction plane, so the
-  command was cancelled after a correct preview. It also drags in Perspective.
-* FilletEdge and ChamferEdge preview the solid the kernel will make, not an 8-segment arc.
-* The definition curve of a hole (MakeHole, RoundHole) is no longer locked, so it can be selected
-  again; MoveHole, CopyHole and the other hole commands pick it. A curve already locked by an
-  older version can be unlocked with Unlock.
 
 ### No solid that is not exact
 
@@ -59,6 +45,17 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ### Fixed
 
+* Curved faces cut obliquely (the mitres of a fillet, a long strip of cylinder) were shown with
+  long flat triangles joining their two ends: ragged, segmented mitres, up to 7% of the area missing
+  and faces that seemed to vanish as the view turned. The display mesh now keeps its samples
+  evenly spread in both directions.
+* ExtrudeSrf: a clicked distance point is measured along the extrusion direction, as the
+  preview shows it; it used to read the point's z, which is 0 on a construction plane, so the
+  command was cancelled after a correct preview. It also drags in Perspective.
+* FilletEdge and ChamferEdge preview the solid the kernel will make, not an 8-segment arc.
+* The definition curve of a hole (MakeHole, RoundHole) is no longer locked, so it can be selected
+  again; MoveHole, CopyHole and the other hole commands pick it. A curve already locked by an
+  older version can be unlocked with Unlock.
 * Solids without an exact body are rebuilt on the solid kernel: when a `.3dm` file, a `.tri` file
   or an import is opened, when a command makes one, and as the operands of a Boolean. Works for
   polyhedra (a pyramid, a truncated pyramid), solids of revolution (cones, truncated cones, capped
@@ -66,13 +63,11 @@ before tagging a release, rename "Unreleased" to the version and date (see
   cut prisms, which is what ExtrudeCrv, MakeHole and the Booleans of those gave): each layer's
   section is read from the walls (lines, arcs and NURBS pieces, not the sampled trims) and
   extruded by the kernel; any other closed polysurface of trimmed faces is rebuilt from its
-  faces' surfaces with exact edges. Solids the kernel cannot rebuild stay as they are and are
-  reported; a Boolean on them still uses the surface Boolean.
+  faces' surfaces with exact edges. A solid the kernel cannot rebuild stays as it is and is listed; a command that would
+  make one is refused.
 * ExtrudeCrv of a closed planar curve makes an exact solid (it was a plain polysurface), so the
   Booleans and MakeHole on it run on the solid kernel: clean faces, a true cylinder in the hole and
-  an exact STEP export, instead of the surface Boolean's sampled trims and spurious faces. Solids
-  read from a `.3dm` file, and ones made by other commands (Revolve, Loft, ...), still have no
-  exact body.
+  an exact STEP export, instead of the surface Boolean's sampled trims and spurious faces.
 * Boolean of a prism with an extrusion that crosses it sideways (an ellipse extruded along another
   axis): intersection curves that stopped short of the face edge left the result open. Failures in
   a 40-case sweep went from 9 to 3.
