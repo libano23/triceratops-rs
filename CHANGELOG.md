@@ -9,6 +9,10 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ### Fixed
 
+* ExtrudeSrf: a clicked distance point is measured along the extrusion direction, as the
+  preview shows it; it used to read the point's z, which is 0 on a construction plane, so the
+  command was cancelled after a correct preview. It also drags in Perspective.
+* FilletEdge and ChamferEdge preview the solid the kernel will make, not an 8-segment arc.
 * The definition curve of a hole (MakeHole, RoundHole) is no longer locked, so it can be selected
   again; MoveHole, CopyHole and the other hole commands pick it. A curve already locked by an
   older version can be unlocked with Unlock.

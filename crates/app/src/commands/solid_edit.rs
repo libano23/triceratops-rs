@@ -194,15 +194,37 @@ pub fn round_edge(faces: &[Face], pick: DVec3, amount: f64, chamfer: bool) -> Re
     Ok(out)
 }
 
+/// The rounded solids of the last preview, with what they were made from (the preview runs every
+/// frame; the kernel only when the picks or the size change).
+type RoundPreview = Option<((Vec<(ObjectId, [u64; 3])>, u64), Vec<Brep>)>;
+
 pub struct EdgeRoundCmd {
     chamfer: bool,
     picks: Vec<(ObjectId, DVec3)>,
     amount: f64,
+    cache: std::cell::RefCell<RoundPreview>,
 }
 
 impl EdgeRoundCmd {
+    /// Each picked solid with its picked edges rounded by the kernel (nothing for a solid it refuses).
+    #[cfg(feature = "kernel-solidcore")]
+    fn kernel_preview(&self, doc: &Document) -> Vec<Brep> {
+        let mut ids: Vec<ObjectId> = self.picks.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let kind = if self.chamfer { tri_kernel::RoundKind::Chamfer } else { tri_kernel::RoundKind::Fillet };
+        ids.into_iter()
+            .filter_map(|id| {
+                let Some(Geometry::Brep(b)) = doc.get(id).map(|o| &o.geometry) else { return None };
+                let solid = tri_kernel::Solid::from_exact(b)?;
+                let points: Vec<DVec3> = self.picks.iter().filter(|(i, _)| *i == id).map(|(_, p)| *p).collect();
+                solid.round_edges(kind, &points, self.amount).ok()?.to_brep(tri_geom::brep_boolean::DEFAULT_TOLERANCE * 10.0).ok()
+            })
+            .collect()
+    }
+
     pub fn new(chamfer: bool) -> Self {
-        Self { chamfer, picks: Vec::new(), amount: 1.0 }
+        Self { chamfer, picks: Vec::new(), amount: 1.0, cache: std::cell::RefCell::new(None) }
     }
     fn label(&self) -> &'static str {
         if self.chamfer {
@@ -300,6 +322,19 @@ impl Command for EdgeRoundCmd {
         }
     }
     fn preview(&self, _cursor: Option<DVec3>, doc: &Document) -> Vec<Preview> {
+        // an exact solid is shown as the kernel will make it
+        #[cfg(feature = "kernel-solidcore")]
+        {
+            let key = (self.picks.iter().map(|(id, p)| (*id, [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])).collect::<Vec<_>>(), self.amount.to_bits());
+            let mut cache = self.cache.borrow_mut();
+            if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+                *cache = Some((key, self.kernel_preview(doc)));
+            }
+            let shown = &cache.as_ref().expect("just set").1;
+            if !shown.is_empty() {
+                return shown.iter().cloned().map(Preview::Brep).collect();
+            }
+        }
         let mut out = Vec::new();
         for (id, p) in &self.picks {
             if let Some(faces) = faces_of(doc, *id) {

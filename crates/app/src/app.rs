@@ -6106,6 +6106,77 @@ mod tests {
         assert!(!app.log.iter().any(|l| l.contains("refused")), "{:?}", app.log);
     }
 
+    /// test_models/nonsellipse.3dm: a tilted planar face with an elliptical hole. Clicking a point
+    /// to give the ExtrudeSrf distance measures it along the surface normal, as the preview does
+    /// (it used to read the point's z, which is 0 on a construction plane and cancelled).
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn extruding_a_tilted_face_by_a_clicked_point_makes_an_exact_solid() {
+        let mut app = app_with_rect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/nonsellipse.3dm");
+        assert!(app.open_path(path));
+        let id = app.doc.objects().find(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.id).expect("a face in the file");
+        let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { unreachable!() };
+        let (p, n) = b.faces[0].sample();
+        // the point has z = 0 in the construction plane's frame only when n is vertical; a point
+        // three units along the normal is what the preview shows
+        let before = app.doc.len();
+        run(&mut app, "ExtrudeSrf", &[Input::Objects(vec![id]), Input::Point(p + n * 3.0)]);
+        for _ in 0..600 {
+            if app.poll_job() || app.runner.job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(app.doc.len(), before + 1, "the extrusion was made: {:?}", app.log);
+        let solid = app.doc.objects().filter_map(|o| if let Geometry::Brep(s) = &o.geometry { Some(s) } else { None }).find(|s| s.closed).expect("a closed solid");
+        assert!(tri_kernel::Solid::from_exact(solid).is_some(), "exact: {:?}", app.log);
+    }
+
+    /// FilletEdge on a cube is the kernel's true fillet: the volume of a cube rounded on its twelve
+    /// edges is (a-2r)^3 + 6(a-2r)^2 r + 3 pi (a-2r) r^2 + 4/3 pi r^3, and the preview shows that solid.
+    #[cfg(feature = "kernel-solidcore")]
+    #[test]
+    fn filleting_a_cube_is_exact_and_previewed_as_made() {
+        let e = |a: [f64; 3]| DVec3::new(a[0], a[1], a[2]);
+        let mut all = Vec::new();
+        for z in [0.0, 10.0] {
+            for k in [0.0, 10.0] {
+                all.push(e([5.0, k, z]));
+                all.push(e([k, 5.0, z]));
+            }
+        }
+        for x in [0.0, 10.0] {
+            for y in [0.0, 10.0] {
+                all.push(e([x, y, 5.0]));
+            }
+        }
+        let mut app = app_with_rect();
+        run(&mut app, "Box", &[Input::Point(DVec3::ZERO), Input::Point(DVec3::new(10.0, 10.0, 0.0)), Input::Number(10.0)]);
+        let id = app.doc.objects().find(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.id).unwrap();
+        app.start_command("FilletEdge");
+        for p in &all {
+            app.with_ctx(|r, c| r.feed(Input::Pick(id, *p), c));
+        }
+        let shown = app.runner.preview(None, &app.doc);
+        assert!(shown.iter().any(|p| matches!(p, crate::commands::Preview::Brep(b) if b.exact.is_some())), "the preview is the kernel's solid");
+        app.with_ctx(|r, c| r.feed(Input::Empty, c));
+        app.after_command_step(&[]);
+        for _ in 0..600 {
+            if app.poll_job() || app.runner.job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let g = app.doc.get(id).unwrap().geometry.clone();
+        let Geometry::Brep(b) = &g else { panic!("not a solid") };
+        assert!(b.closed && b.exact.is_some(), "{:?}", app.log);
+        let (a, r) = (10.0_f64 - 2.0, 1.0_f64);
+        let want = a.powi(3) + 6.0 * a * a * r + 3.0 * std::f64::consts::PI * a * r * r + 4.0 / 3.0 * std::f64::consts::PI * r.powi(3);
+        let (v, _) = Document::volume_of(&g).unwrap();
+        assert!((v - want).abs() < 0.01, "{v} vs {want}");
+    }
+
     #[cfg(feature = "kernel-solidcore")]
     #[test]
     fn opening_a_3dm_rebuilds_its_solids_as_exact() {
