@@ -5,7 +5,7 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
-## Unreleased
+## 0.6.2 - 2026-12-02
 
 ### Fixed
 
