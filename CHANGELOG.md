@@ -7,6 +7,13 @@ before tagging a release, rename "Unreleased" to the version and date (see
 
 ## 0.6.1 - 2026-12-02
 
+### Changed
+
+* Long work no longer freezes the window. MeshToNURB, and the rebuilding of solids as exact ones
+  (after a command, and when a file is opened), run on a worker thread; the status bar shows a
+  progress bar (filled as far as the stage knows, a sliding block otherwise), what it is doing,
+  and a Cancel button (Esc too). Cancelling a command's rebuild undoes the command.
+
 ### Fixed
 
 * A line (or any command with a base point) that starts on a raised point, such as a snap on an

@@ -170,7 +170,7 @@ pub fn finish_run(app: &mut App, state: &RunState) -> Option<Result<Value, Strin
         // a cancelled or failed solve is an error: its report would be the previous one
         return app.locust.solving().is_none().then(|| app.locust.last_outcome().map(|_| app.locust.report()));
     }
-    if app.runner.job().is_some() || !app.pending_lines.is_empty() {
+    if app.job_running() || !app.pending_lines.is_empty() {
         return None;
     }
     let (before, start) = (&state.before, state.start);
@@ -238,7 +238,7 @@ fn locust_components(params: &Value) -> Value {
 /// The running job for `get_state` and progress frames, or null.
 pub fn busy_json(app: &App) -> Value {
     if let Some(j) = app.job_status() {
-        return json!({ "label": j.label, "elapsed_s": j.elapsed.as_secs(), "stage": j.stage, "count": j.count, "cancelling": j.cancelling });
+        return json!({ "label": j.label, "elapsed_s": j.elapsed.as_secs(), "stage": j.stage, "count": j.count, "fraction": j.fraction, "cancelling": j.cancelling });
     }
     match app.locust.solve_progress() {
         Some((t, stage, count)) => json!({ "label": "Locust solve", "elapsed_s": t.as_secs(), "stage": stage, "count": count, "cancelling": false }),

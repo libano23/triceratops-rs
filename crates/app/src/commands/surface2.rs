@@ -674,19 +674,33 @@ impl Command for MeshToNurbCmd {
     fn input(&mut self, input: Input, ctx: &mut CmdCtx) -> Step {
         match input {
             Input::Objects(ids) => {
-                let mut out = Vec::new();
-                for id in ids {
-                    let Some(Geometry::Mesh(m)) = ctx.doc.get(id).map(|o| o.geometry.clone()) else { continue };
-                    if let Some(b) = mesh_to_brep(&m) {
-                        out.push(Geometry::Brep(b));
-                    }
-                }
-                add_selected(ctx, "MeshToNURB", out)
+                let meshes: Vec<tri_geom::Mesh> = ids.iter().filter_map(|id| match ctx.doc.get(*id).map(|o| &o.geometry) {
+                    Some(Geometry::Mesh(m)) => Some(m.clone()),
+                    _ => None,
+                }).collect();
+                // repairing the mesh and making the solid exact take long on a big one: a job, with its bar
+                ctx.try_work("MeshToNURB", move || mesh_to_geometries(&meshes), |out, ctx| add_selected(ctx, "MeshToNURB", out))
             }
             Input::Option(_) => Prompt::objects("Select meshes to convert", ObjFilter::Mesh, 1).step(),
             _ => Step::Cancelled,
         }
     }
+}
+
+/// The polysurfaces of `meshes`; a closed one is made an exact solid (an error when the kernel cannot).
+fn mesh_to_geometries(meshes: &[tri_geom::Mesh]) -> Result<Vec<Geometry>, String> {
+    let mut out = Vec::new();
+    for m in meshes {
+        tri_geom::job::check().map_err(|_| "cancelled".to_string())?;
+        let Some(b) = mesh_to_brep(m) else {
+            tri_geom::job::check().map_err(|_| "cancelled".to_string())?;
+            continue;
+        };
+        #[cfg(feature = "kernel-solidcore")]
+        let b = if b.closed && b.exact_valid().is_none() { tri_kernel::exactify(&b).map_err(|e| format!("it would not be an exact solid ({e})"))? } else { b };
+        out.push(Geometry::Brep(b));
+    }
+    Ok(out)
 }
 
 /// Merge vertices closer than a few hundred-thousandths of the mesh's size (chains of them count as one),
@@ -742,6 +756,7 @@ fn weld_close(m: &tri_geom::Mesh) -> tri_geom::Mesh {
 /// faces have) are split first, so a watertight mesh gives a closed polysurface.
 pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
     use crate::commands::mesh3::{clean_mesh, unify_normals};
+    tri_geom::job::stage("repairing the mesh");
     let mut repaired = unify_normals(&clean_mesh(&weld_close(m).repair_tjunctions()).0);
     // holes left by a tessellation that dropped some area: capped, so the mesh can be a solid
     if !repaired.is_closed() {
@@ -756,7 +771,12 @@ pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
     }
     let m = &repaired;
     let mut faces = Vec::new();
+    tri_geom::job::stage("faces");
+    tri_geom::job::total(m.triangle_count() as u64);
     for t in 0..m.triangle_count() {
+        if t % 256 == 0 && tri_geom::job::checkpoint(t as u64).is_err() {
+            return None;
+        }
         let (a, b, c) = m.triangle(t);
         let n = (b - a).cross(c - a);
         if n.length_squared() < 1e-24 {

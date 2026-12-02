@@ -14,6 +14,8 @@ pub struct JobStatus {
     pub elapsed: Duration,
     pub stage: &'static str,
     pub count: u64,
+    /// How far the stage is, 0..=1, when it knows its size; the bar only moves otherwise.
+    pub fraction: Option<f32>,
     /// Esc was pressed (or `cancel` called) and the job is winding down.
     pub cancelling: bool,
 }
@@ -26,7 +28,9 @@ impl JobStatus {
         if !self.stage.is_empty() {
             s.push_str(&format!(" · {}", self.stage));
         }
-        if self.count > 0 {
+        if let Some(f) = self.fraction {
+            s.push_str(&format!(" · {}%", (f * 100.0).round() as u32));
+        } else if self.count > 0 {
             s.push_str(&format!(" · {}", count_text(self.count)));
         }
         s.push_str(if self.cancelling { " · cancelling…" } else { " · Esc to cancel" });
@@ -107,7 +111,7 @@ mod tests {
 
     #[test]
     fn status_text_reads_well() {
-        let s = JobStatus { label: "BooleanUnion".into(), elapsed: Duration::from_secs(12), stage: "mesh Boolean", count: 1_300_000, cancelling: false };
+        let s = JobStatus { label: "BooleanUnion".into(), elapsed: Duration::from_secs(12), stage: "mesh Boolean", count: 1_300_000, fraction: None, cancelling: false };
         assert_eq!(s.text(), "BooleanUnion — 12 s · mesh Boolean · 1.3 M · Esc to cancel");
         assert_eq!(count_text(950), "950");
         assert_eq!(count_text(12_345), "12.3 k");
@@ -332,5 +336,67 @@ mod tests {
         wait(&mut app, Duration::from_secs(60));
         assert!((output_volume(&app) - before).abs() < 1e-6, "the previous result stays");
         assert!(app.log.iter().any(|l| l.contains("History update of BooleanDifference cancelled")), "{:?}", app.log);
+    }
+
+    fn sphere_mesh(app: &mut App, seg: usize) {
+        app.doc.add(tri_doc::Geometry::Mesh(super::testing::uv_sphere(glam::DVec3::ZERO, 10.0, seg)));
+    }
+
+    /// MeshToNURB (repair, polysurface, exact solid) is a job with a bar; its solid is exact when it ends.
+    #[test]
+    fn mesh_to_nurb_runs_as_a_job() {
+        let mut app = App::new();
+        sphere_mesh(&mut app, 60);
+        run(&mut app, &["MeshToNURB", "#1", ""]);
+        let status = app.job_status().expect("a job");
+        assert_eq!(status.label, "MeshToNURB", "{:?}", app.log);
+        wait(&mut app, Duration::from_secs(120));
+        assert_eq!(app.doc.objects().count(), 2, "{:?}", app.log);
+        let solid = app.doc.objects().find_map(|o| match &o.geometry {
+            tri_doc::Geometry::Brep(b) => Some(b.clone()),
+            _ => None,
+        });
+        let solid = solid.expect("a polysurface");
+        assert!(solid.closed && solid.exact_valid().is_some(), "{:?}", app.log);
+    }
+
+    /// Esc stops MeshToNURB and leaves the document as it was.
+    #[test]
+    fn esc_cancels_mesh_to_nurb() {
+        let mut app = App::new();
+        sphere_mesh(&mut app, 100);
+        run(&mut app, &["MeshToNURB", "#1", ""]);
+        assert!(app.job_status().is_some(), "{:?}", app.log);
+        std::thread::sleep(Duration::from_millis(100));
+        app.cancel();
+        assert!(app.job_status().is_some_and(|j| j.cancelling));
+        wait(&mut app, Duration::from_secs(60));
+        assert_eq!(app.doc.objects().count(), 1, "{:?}", app.log);
+        assert!(app.log.iter().any(|l| l.contains("MeshToNURB cancelled by the user")), "{:?}", app.log);
+        assert!(!app.runner.is_active());
+    }
+
+    /// A legacy solid (no exact body) is rebuilt on a worker thread, and Esc leaves it as it is.
+    #[test]
+    fn exact_solids_rebuild_in_the_background() {
+        let legacy = |app: &mut App| {
+            let m = super::testing::uv_sphere(glam::DVec3::ZERO, 10.0, 60);
+            app.doc.add(tri_doc::Geometry::Brep(crate::commands::surface2::mesh_to_brep(&m).unwrap()));
+        };
+        let mut app = App::new();
+        legacy(&mut app);
+        app.exactify_solids();
+        assert_eq!(app.job_status().map(|s| s.label), Some("Exact solids".to_string()), "{:?}", app.log);
+        wait(&mut app, Duration::from_secs(120));
+        assert!(app.doc.objects().all(|o| matches!(&o.geometry, tri_doc::Geometry::Brep(b) if b.exact_valid().is_some())), "{:?}", app.log);
+
+        let mut app = App::new();
+        legacy(&mut app);
+        app.exactify_solids();
+        assert!(app.job_status().is_some());
+        app.cancel();
+        wait(&mut app, Duration::from_secs(120));
+        assert!(app.doc.objects().all(|o| matches!(&o.geometry, tri_doc::Geometry::Brep(b) if b.exact_valid().is_none())), "left as it is");
+        assert!(app.log.iter().any(|l| l.contains("Exact solids cancelled")), "{:?}", app.log);
     }
 }

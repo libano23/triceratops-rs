@@ -49,6 +49,7 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
             Err(refused("the rebuilt solid is not the polysurface's shape"))
         }
     };
+    let cancelled = || tri_geom::job::check().is_err();
     // a mesh turned into faces (many flat faces): sewn straight away, the axes would be tried one per face
     if b.faces.len() > 200 {
         if let Some(solid) = polyhedron(b, diag) {
@@ -70,6 +71,9 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
             continue;
         }
         tried.push(a);
+        if cancelled() {
+            return Err(refused("cancelled"));
+        }
         if let Some(roles) = roles_for(b, a, diag) {
             if let Ok(exact) = rebuild(b, a, &roles, diag).and_then(finish) {
                 return Ok(exact);
@@ -80,6 +84,9 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
         if let Ok(exact) = finish(solid) {
             return Ok(exact);
         }
+    }
+    if cancelled() {
+        return Err(refused("cancelled"));
     }
     if let Some(solid) = revolution(b, diag) {
         if let Ok(exact) = finish(solid) {
@@ -340,7 +347,12 @@ fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
     }
     let tol = 1e-6 * diag;
     let mut sheets = Vec::new();
-    for piece in &pieces {
+    tri_geom::job::stage("sheets");
+    tri_geom::job::total(pieces.len() as u64);
+    for (pi, piece) in pieces.iter().enumerate() {
+        if pi % 64 == 0 && tri_geom::job::checkpoint(pi as u64).is_err() {
+            return None;
+        }
         let mut curves: Vec<Curve> = Vec::new();
         for l in piece {
             let mut pts: Vec<DVec3> = l.clone();
@@ -379,6 +391,7 @@ fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
             }
         }
     }
+    tri_geom::job::stage("sewing");
     let refs: Vec<&solidcore_ops::body::Body> = sheets.iter().collect();
     let sewn = match solidcore_ops::stitch::sew(&refs, 1e-5 * diag) {
         Ok(s) => s,
@@ -399,6 +412,7 @@ fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
 /// (to the tessellation's accuracy). It does not depend on how the legacy faces are oriented,
 /// which some old polysurfaces get wrong.
 fn same_shape(legacy: &Brep, exact: &Brep, diag: f64) -> bool {
+    tri_geom::job::stage("checking the shape");
     let ma = legacy.tessellate(16, 16);
     // the kernel's own mesh of the rebuilt solid: the face tessellation of curved trimmed faces can drop area
     let mb = crate::mesh::export_mesh(exact).unwrap_or_else(|| exact.tessellate(64, 64));

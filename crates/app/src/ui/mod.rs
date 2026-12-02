@@ -27,8 +27,9 @@ pub fn draw(app: &mut App, root: &mut egui::Ui) {
     app.status_hint.clear();
     // a background job: apply it when it ends, and keep the status bar's clock moving
     app.poll_job();
-    if app.runner.job().is_some() || app.locust.solving().is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    if app.job_running() || app.locust.solving().is_some() {
+        // the bar moves while it runs
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
     app.alt_down = ctx.input(|i| i.modifiers.alt);
     app.shift_down = ctx.input(|i| i.modifiers.shift);

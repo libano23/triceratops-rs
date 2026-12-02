@@ -23,6 +23,8 @@ impl std::fmt::Display for Cancelled {
 struct Inner {
     cancelled: AtomicBool,
     count: AtomicU64,
+    /// How many units the stage has in all (0: not known, the bar just moves).
+    total: AtomicU64,
     stage: Mutex<&'static str>,
     notes: Mutex<Vec<String>>,
 }
@@ -51,6 +53,12 @@ impl Token {
     /// them empties the list.
     pub fn take_notes(&self) -> Vec<String> {
         std::mem::take(&mut *self.0.notes.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// How far the stage has got, 0..=1, when its size is known.
+    pub fn fraction(&self) -> Option<f32> {
+        let total = self.0.total.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.0.count.load(Ordering::Relaxed) as f32 / total as f32).clamp(0.0, 1.0))
     }
 
     /// What the work is doing now and how far it got (units depend on the stage).
@@ -100,6 +108,15 @@ pub fn stage(name: &'static str) {
     if let Some(t) = current() {
         *t.0.stage.lock().unwrap_or_else(|e| e.into_inner()) = name;
         t.0.count.store(0, Ordering::Relaxed);
+        t.0.total.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The stage has `total` units of work in all (`checkpoint` counts them), so the status bar can
+/// show how far it is. Call it after `stage`.
+pub fn total(total: u64) {
+    if let Some(t) = current() {
+        t.0.total.store(total, Ordering::Relaxed);
     }
 }
 
@@ -130,6 +147,19 @@ pub fn check() -> Result<(), Cancelled> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fraction_follows_the_stage() {
+        let t = Token::new();
+        let _g = install(t.clone());
+        stage("faces");
+        assert_eq!(t.fraction(), None, "size not known yet");
+        total(200);
+        checkpoint(50).unwrap();
+        assert_eq!(t.fraction(), Some(0.25));
+        stage("sewing");
+        assert_eq!(t.fraction(), None, "a new stage starts without a size");
+    }
 
     #[test]
     fn checkpoint_sees_cancel() {
