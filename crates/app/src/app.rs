@@ -2282,7 +2282,13 @@ impl App {
             }
         }
 
-        // construction plane
+        // construction plane: once a point has been placed, the plane parallel to the view's
+        // construction plane that passes through it, so a line started on a raised point stays at
+        // that height (or depth) instead of drifting back to the origin plane
+        let mut cplane = cplane;
+        if let Some(b) = base {
+            cplane.origin += cplane.z_axis * (b - cplane.origin).dot(cplane.z_axis);
+        }
         let mut p = match cplane.intersect_ray(&ray) {
             Some(t) if t > 0.0 || cam.projection == Projection::Parallel => ray.at(t),
             _ => {
@@ -5991,6 +5997,31 @@ mod tests {
         assert!(w.z > 1.0, "the cursor means a height: {w:?}");
         app.build_batches();
         assert!(app.overlay_batches[1].xray_lines.len() >= 2, "no ghost of the extrusion");
+    }
+
+    /// A line that starts on a raised point (z = 10, or x or y when drawn in the side views) stays
+    /// on the plane through that point in every view, with Ortho on or off, instead of falling
+    /// back to the construction plane through the origin.
+    #[test]
+    fn line_from_a_raised_point_stays_on_its_plane() {
+        let start = DVec3::new(3.0, 4.0, 10.0);
+        // (viewport, a point to aim at, which coordinate must stay that of the start)
+        let cases = [(0usize, DVec3::new(30.0, 20.0, 0.0), 2usize), (2, DVec3::new(30.0, 0.0, 25.0), 1), (3, DVec3::new(0.0, 30.0, 25.0), 0)];
+        for ortho in [false, true] {
+            for (vp, aim, axis) in cases {
+                let mut app = app_with_rect();
+                app.aids.ortho = ortho;
+                app.aids.osnap = Default::default();
+                app.active = vp;
+                app.start_command("Line");
+                app.with_ctx(|r, c| r.feed(Input::Point(start), c));
+                app.zoom_extents(false, true);
+                let s = screen_of(&app, aim);
+                let (p, _) = app.snapped_point(vp, s);
+                let (got, want) = ([p.x, p.y, p.z][axis], [start.x, start.y, start.z][axis]);
+                assert!((got - want).abs() < 1e-6, "viewport {vp}, ortho {ortho}: coordinate {axis} is {got}, expected {want} ({p:?})");
+            }
+        }
     }
 
     #[test]

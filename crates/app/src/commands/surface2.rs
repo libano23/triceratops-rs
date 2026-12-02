@@ -689,8 +689,24 @@ impl Command for MeshToNurbCmd {
     }
 }
 
-/// MeshToNURB: one planar face per triangle.
+/// MeshToNURB: one planar face per triangle. Coincident vertices are welded and T-junctions
+/// (a vertex of one triangle on the edge of its neighbour, as exported tessellations of joined
+/// faces have) are split first, so a watertight mesh gives a closed polysurface.
 pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
+    use crate::commands::mesh3::{clean_mesh, unify_normals};
+    let mut repaired = unify_normals(&clean_mesh(&m.repair_tjunctions()).0);
+    // holes left by a tessellation that dropped some area: capped, so the mesh can be a solid
+    if !repaired.is_closed() {
+        let (filled, n) = tri_geom::mesh_ops::fill_holes(&repaired);
+        if n > 0 {
+            repaired = unify_normals(&filled.repair_tjunctions());
+        }
+    }
+    // a closed mesh faces outwards
+    if repaired.is_closed() && tri_doc::Document::volume_of(&Geometry::Mesh(repaired.clone())).is_some_and(|v| v.0 < 0.0) {
+        repaired.flip();
+    }
+    let m = &repaired;
     let mut faces = Vec::new();
     for t in 0..m.triangle_count() {
         let (a, b, c) = m.triangle(t);
@@ -706,7 +722,11 @@ pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
     if faces.is_empty() {
         return None;
     }
-    Some(Brep::new(faces))
+    let mut b = Brep::new(faces);
+    if b.closed {
+        b.orient_outward();
+    }
+    Some(b)
 }
 
 // ---- solids ------------------------------------------------------------------------------------
@@ -1152,5 +1172,58 @@ mod sweep_tests {
             }
         }
         assert!(lo > 4.45 && hi < 5.55, "radius between {lo} and {hi}, expected 4.5..5.5");
+    }
+}
+
+#[cfg(test)]
+mod mesh_to_nurb_tests {
+    use super::*;
+
+    fn exact_from(name: &str) -> Result<(), String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models").join(name);
+        let mut doc = tri_doc::Document::new();
+        tri_doc::formats::import(&mut doc, &path).map_err(|e| e.to_string())?;
+        let meshes: Vec<_> = doc.objects().filter_map(|o| if let Geometry::Mesh(m) = &o.geometry { Some(m.clone()) } else { None }).collect();
+        assert!(!meshes.is_empty());
+        for m in meshes {
+            let b = mesh_to_brep(&m).ok_or("no brep")?;
+            assert!(b.closed, "{name}: the polysurface is not closed");
+            tri_kernel::exactify(&b).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stl_mesh_becomes_exact() {
+        exact_from("boolean.stl").unwrap();
+    }
+
+    /// A 10,000-triangle mesh of a free-form solid (slow: kept out of the quick run).
+    #[test]
+    #[ignore]
+    fn large_3mf_mesh_becomes_exact() {
+        exact_from("export.3mf").unwrap();
+    }
+
+    /// A mesh whose triangles point the wrong way, in a mixed order, still gives a solid.
+    #[test]
+    fn mixed_orientation_mesh_becomes_exact() {
+        let mut m = tri_geom::Mesh::cuboid(DVec3::ZERO, DVec3::new(10.0, 20.0, 30.0));
+        for t in (0..m.triangle_count()).step_by(3) {
+            m.indices.swap(t * 3 + 1, t * 3 + 2);
+        }
+        let b = mesh_to_brep(&m).unwrap();
+        assert!(b.closed);
+        tri_kernel::exactify(&b).unwrap();
+    }
+
+    /// A mesh with a triangle left out (a crack) is capped.
+    #[test]
+    fn mesh_with_a_hole_is_capped() {
+        let mut m = tri_geom::Mesh::cuboid(DVec3::ZERO, DVec3::new(10.0, 20.0, 30.0));
+        m.indices.truncate(m.indices.len() - 3);
+        let b = mesh_to_brep(&m).unwrap();
+        assert!(b.closed);
+        tri_kernel::exactify(&b).unwrap();
     }
 }

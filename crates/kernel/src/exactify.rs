@@ -49,6 +49,14 @@ fn exactify_inner(b: &Brep) -> Result<Brep, KernelError> {
             Err(refused("the rebuilt solid is not the polysurface's shape"))
         }
     };
+    // a mesh turned into faces (many flat faces): sewn straight away, the axes would be tried one per face
+    if b.faces.len() > 200 {
+        if let Some(solid) = polyhedron(b, diag) {
+            if let Ok(exact) = finish(solid) {
+                return Ok(exact);
+            }
+        }
+    }
     // a stack of prisms along an axis: each candidate axis in turn
     let mut axes: Vec<DVec3> = vec![DVec3::Z, DVec3::X, DVec3::Y];
     for f in &b.faces {
