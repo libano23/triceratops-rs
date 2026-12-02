@@ -327,8 +327,16 @@ fn clip_to_rect(poly: &[DVec2], u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<DVec2
 fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
     use solidcore_ops::sweep::Curve;
     let mut pieces: Vec<Vec<Vec<DVec3>>> = Vec::new();
-    for f in &b.faces {
-        pieces.extend(flat_pieces(f, diag)?);
+    for (fi, f) in b.faces.iter().enumerate() {
+        match flat_pieces(f, diag) {
+            Some(p) => pieces.extend(p),
+            None => {
+                if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+                    eprintln!("exactify: face {fi} is not made of flat pieces (degrees {} {})", f.surface.degree_u, f.surface.degree_v);
+                }
+                return None;
+            }
+        }
     }
     let tol = 1e-6 * diag;
     let mut sheets = Vec::new();
@@ -351,6 +359,9 @@ fn polyhedron(b: &Brep, diag: f64) -> Option<Solid> {
                 }
             }
             if pts.len() < 3 || pts.len() > 200 {
+                if std::env::var_os("TRICERATOPS_BOOL_DEBUG").is_some() {
+                    eprintln!("exactify: a piece has {} points", pts.len());
+                }
                 return None;
             }
             for k in 0..pts.len() {

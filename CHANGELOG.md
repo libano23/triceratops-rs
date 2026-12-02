@@ -14,7 +14,9 @@ before tagging a release, rename "Unreleased" to the version and date (see
   with Ortho on or off, instead of drifting back to the plane through the origin.
 * MeshToNURB gives an exact solid from a closed mesh in more cases: the mesh is welded, its
   T-junctions split, its triangles turned the same way and outwards, and small holes capped
-  (by ear clipping, so concave holes are filled without overlaps) before it is converted. Large
+  (by ear clipping, so concave holes are filled without overlaps) before it is converted. Vertices
+  closer than a few hundred-thousandths of the mesh's size are merged too: the kernel could not tell
+  the ends of such tiny edges apart and refused the solid. Large
   meshes are sewn without first trying every face as a prism axis.
 
 ## 0.6.0 - 2026-11-30
