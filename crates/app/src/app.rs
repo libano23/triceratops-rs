@@ -2372,7 +2372,7 @@ impl App {
                 let dir = cplane.x_axis * c + cplane.y_axis * s;
                 let d = (p - b).dot(dir);
                 p = b + dir * d;
-            } else if self.aids.ortho != self.shift_down {
+            } else if self.aids.ortho != self.shift_down && !self.runner.asks_for_a_corner() {
                 let d = p - b;
                 let (du, dv, dw) = (d.dot(cplane.x_axis), d.dot(cplane.y_axis), d.dot(cplane.z_axis));
                 let step = self.aids.ortho_angle.to_radians().max(1e-6);
@@ -6248,6 +6248,62 @@ mod tests {
             let mut d = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z];
             d.sort_by(|a, b| a.total_cmp(b));
             assert!((d[0] - 5.0).abs() < 1e-6 && (d[1] - 10.0).abs() < 1e-6 && (d[2] - 20.0).abs() < 1e-6, "started in {started}, clicked in {clicked}: box sizes {d:?}");
+        }
+    }
+
+    /// Ortho keeps a line on an axis; it must not do that to the opposite corner of a rectangle
+    /// or a box, which would flatten it into a line.
+    #[test]
+    fn ortho_does_not_flatten_a_rectangle_corner() {
+        for name in ["Box", "Rectangle", "Plane"] {
+            for view in 0..4usize {
+                let mut app = app_with_rect();
+                app.aids.ortho = true;
+                app.active = view;
+                app.zoom_extents(false, true);
+                app.start_command(name);
+                let plane = app.viewports[view].cplane();
+                let at = |app: &App, p: DVec3| {
+                    let v = &app.viewports[view];
+                    v.camera.project(&v.rect, p).unwrap().0
+                };
+                let (a, b) = (plane.point_at_3(2.0, 3.0, 0.0), plane.point_at_3(22.0, 13.0, 0.0));
+                let (sa, sb) = (at(&app, a), at(&app, b));
+                app.update_cursor(view, sa);
+                app.viewport_click(view, sa, false, false);
+                app.update_cursor(view, sb);
+                let w = app.cursor.unwrap().world;
+                assert!((w - b).length() < 1e-6, "{name} in view {view}: the other corner moved from {b:?} to {w:?}");
+                app.with_ctx(|r, c| r.feed(Input::Cancel, c));
+            }
+        }
+    }
+
+    /// The shape a click has drawn stays visible while the next question has nothing to show:
+    /// a cylinder's base circle when the height is still nothing, or the cursor is off the views.
+    #[test]
+    fn the_base_stays_visible_while_the_height_is_asked() {
+        for name in ["Cylinder", "Cone"] {
+            let mut app = app_with_rect();
+            app.active = 0;
+            app.zoom_extents(false, true);
+            app.start_command(name);
+            let plane = app.viewports[0].cplane();
+            let at = |app: &App, p: DVec3| {
+                let v = &app.viewports[0];
+                v.camera.project(&v.rect, p).unwrap().0
+            };
+            let (c, r) = (plane.point_at_3(5.0, 5.0, 0.0), plane.point_at_3(15.0, 5.0, 0.0));
+            let (sc, sr) = (at(&app, c), at(&app, r));
+            app.update_cursor(0, sc);
+            app.viewport_click(0, sc, false, false);
+            app.update_cursor(0, sr);
+            app.viewport_click(0, sr, false, false);
+            let has_circle = |p: &[Preview]| p.iter().any(|x| matches!(x, Preview::Curve(_) | Preview::Brep(_) | Preview::Surface(_)));
+            // seen from above the height is nothing: the cursor is on the base plane
+            app.update_cursor(0, sr);
+            assert!(has_circle(&app.runner.preview(app.cursor.map(|c| c.world), &app.doc)), "{name}: base circle vanishes at height 0");
+            assert!(has_circle(&app.runner.preview(None, &app.doc)), "{name}: base circle vanishes without a cursor");
         }
     }
 

@@ -20,6 +20,12 @@ before tagging a release, rename "Unreleased" to the version and date (see
   clicked in this one, came out flat: it was drawn in the plane of the view that was active at
   the start, so it showed as a line. The first click now decides: the command takes the
   construction plane of the view it is clicked in.
+* With Ortho on, the opposite corner of a Box, Rectangle, Plane, window or grid was forced onto
+  an axis from the first corner, so the shape came out flat, as a line. Ortho no longer applies
+  to a question that asks for the other corner.
+* The shape a click has drawn (a Cylinder's or Cone's base circle, and in general what the
+  previous question showed) no longer disappears while the next question has nothing to show,
+  for example the height before the cursor has moved away from the base plane.
 * A line (or any command with a base point) that starts on a raised point, such as a snap on an
   object above the construction plane, now stays on the plane through that point in every view,
   with Ortho on or off, instead of drifting back to the plane through the origin.

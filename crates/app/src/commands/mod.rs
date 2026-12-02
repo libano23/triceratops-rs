@@ -602,6 +602,10 @@ pub struct CommandRunner {
     trial_cache: std::cell::RefCell<previews::LastGhost>,
     /// Set when a trial ran too long: the command is not tried again.
     trial_off: std::cell::Cell<bool>,
+    /// What the last click made visible, and the number of answers the command had after it: the
+    /// shape drawn so far (a cylinder's base circle), shown while the next question has nothing
+    /// to show of its own (the cursor is where the height is nothing yet, or is off the views).
+    stage_ghost: Option<(usize, Vec<Preview>)>,
 }
 
 impl CommandRunner {
@@ -686,6 +690,16 @@ impl CommandRunner {
         self.active.as_ref().and_then(|(_, c)| c.base_point())
     }
 
+    /// The prompt asks for the opposite corner of a rectangle, box, window or grid: a point that
+    /// is not placed along an axis from the first one, so Ortho does not apply (it would turn the
+    /// rectangle into a line).
+    pub fn asks_for_a_corner(&self) -> bool {
+        self.prompt.as_ref().is_some_and(|p| {
+            let m = p.msg.to_lowercase();
+            m.contains("other corner") || m.contains("corner of zoom window") || m.contains("opposite corner")
+        })
+    }
+
     /// The line the pending distance prompt is measured along, if the command has one.
     pub fn distance_axis(&self, doc: &Document, up: DVec3) -> Option<(DVec3, DVec3)> {
         let p = self.prompt.as_ref().filter(|p| matches!(p.kind, PromptKind::PointOrNumber))?;
@@ -704,6 +718,14 @@ impl CommandRunner {
         let mut out = cmd.preview(cursor, doc);
         if let Some(c) = cursor {
             out.extend(self.trial_ghost(cmd.as_ref(), c, doc));
+        }
+        if out.is_empty() {
+            // nothing for the cursor yet: what the last click drew stays on screen
+            if let Some((stage, shape)) = &self.stage_ghost {
+                if *stage == self.recorded.len() {
+                    return shape.clone();
+                }
+            }
         }
         out
     }
@@ -760,6 +782,7 @@ impl CommandRunner {
             self.last_command = Some(name.to_string());
         }
         self.recorded.clear();
+        self.stage_ghost = None;
         self.finished = None;
         self.ambient = Some(previews::Ambient::of(ctx));
         self.trial_cache.take();
@@ -803,9 +826,9 @@ impl CommandRunner {
     }
 
     pub fn feed(&mut self, input: Input, ctx: &mut CmdCtx) {
-        let Some((_, cmd)) = self.active.as_mut() else {
+        if self.active.is_none() {
             return;
-        };
+        }
         if matches!(input, Input::Cancel) {
             self.cancel(ctx);
             return;
@@ -815,6 +838,15 @@ impl CommandRunner {
             return;
         }
         let ambient = previews::Ambient::of(ctx);
+        // the shape the click completes, as the cursor showed it: kept for what follows
+        let shape_at_click = match &input {
+            Input::Point(p) if self.prompt.as_ref().is_some_and(|q| matches!(q.kind, PromptKind::Point | PromptKind::PointOrNumber)) => {
+                let shape = self.preview(Some(*p), ctx.doc);
+                (!shape.is_empty()).then_some(shape)
+            }
+            _ => None,
+        };
+        let Some((_, cmd)) = self.active.as_mut() else { return };
         self.ambient = Some(ambient.clone());
         self.trial_cache.take();
         // a click answers a distance, radius, angle or factor by where it lies
@@ -823,6 +855,7 @@ impl CommandRunner {
             other => other,
         };
         self.recorded.push(input.clone());
+        self.stage_ghost = shape_at_click.map(|g| (self.recorded.len(), g));
         let step = cmd.input(input, ctx);
         self.ambient = Some(previews::Ambient::of(ctx));
         self.finish_step(step, ctx);
