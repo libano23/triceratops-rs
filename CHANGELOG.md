@@ -5,7 +5,17 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
-## Unreleased
+## 0.6.1 - 2026-12-02
+
+### Fixed
+
+* A line (or any command with a base point) that starts on a raised point, such as a snap on an
+  object above the construction plane, now stays on the plane through that point in every view,
+  with Ortho on or off, instead of drifting back to the plane through the origin.
+* MeshToNURB gives an exact solid from a closed mesh in more cases: the mesh is welded, its
+  T-junctions split, its triangles turned the same way and outwards, and small holes capped
+  (by ear clipping, so concave holes are filled without overlaps) before it is converted. Large
+  meshes are sewn without first trying every face as a prism axis.
 
 ## 0.6.0 - 2026-11-30
 
