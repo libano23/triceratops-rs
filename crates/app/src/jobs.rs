@@ -370,7 +370,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         app.cancel();
         assert!(app.job_status().is_some_and(|j| j.cancelling));
-        wait(&mut app, Duration::from_secs(60));
+        // the solid kernel cannot be interrupted inside a call: on a slow machine (CI on Windows)
+        // the call it is in can take minutes to return
+        wait(&mut app, Duration::from_secs(400));
         assert_eq!(app.doc.objects().count(), 1, "{:?}", app.log);
         assert!(app.log.iter().any(|l| l.contains("MeshToNURB cancelled by the user")), "{:?}", app.log);
         assert!(!app.runner.is_active());

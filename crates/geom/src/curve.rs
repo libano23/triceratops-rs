@@ -398,6 +398,16 @@ impl NurbsCurve {
         Ok(c)
     }
 
+    /// A line that runs out and back along itself (p0, p1, p0), which reads as a closed curve and
+    /// so cannot be joined, trimmed or filleted: the plain line p0 to p1. `None` for any other curve.
+    pub fn retraced_line(&self) -> Option<Self> {
+        let c = &self.control_points;
+        if self.degree == 1 && c.len() == 3 && (c[0] - c[2]).length() < 1e-9 && (c[0] - c[1]).length() > 1e-9 {
+            return Self::line(c[0], c[1]).ok();
+        }
+        None
+    }
+
     /// Join curves of different degrees by elevating the lower one first.
     pub fn join_any(&self, other: &Self) -> Result<Self> {
         let d = self.degree.max(other.degree);

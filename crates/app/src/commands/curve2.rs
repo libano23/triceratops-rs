@@ -308,6 +308,11 @@ impl Command for CloseCrvCmd {
             if c.is_closed() {
                 continue;
             }
+            // a straight line has nothing to close onto: closing it would double it back on itself
+            if c.degree == 1 && c.control_points.len() == 2 {
+                ctx.log("A line cannot be closed: it has no other side.");
+                continue;
+            }
             let gap = (c.end_point() - c.start_point()).length();
             let tol = ctx.doc.settings.absolute_tolerance.max(1e-6);
             let closed = if gap < tol * 10.0 {
