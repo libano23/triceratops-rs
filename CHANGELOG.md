@@ -5,6 +5,17 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
+## Unreleased
+
+### Fixed
+
+* Join connects curves of different kinds: a line and an arc (or a circle's arc, a spline) now
+  make one curve. It used to refuse anything whose degree differed, and it only joined ends
+  that met to a millionth: ends within the document tolerance now join.
+* A line that ran out and back along itself (it read as a closed curve, so it could not be
+  joined, trimmed or filleted) is made a plain line again when a file is opened, and CloseCrv
+  no longer does that to a straight line.
+
 ## 0.6.1 - 2026-12-02
 
 ### Changed

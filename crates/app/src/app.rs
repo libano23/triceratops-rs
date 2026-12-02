@@ -4122,6 +4122,7 @@ impl App {
                         self.log.push(format!("{skipped} objects of unsupported types were skipped."));
                     }
                     self.exactify_solids();
+                    self.repair_curves();
                     self.zoom_extents(false, true);
                     return true;
                 }
@@ -4138,6 +4139,7 @@ impl App {
                 Ok(n) => {
                     self.log.push(format!("Opened {} ({n} objects)", path.display()));
                     self.exactify_solids();
+                    self.repair_curves();
                     self.doc.modified = false;
                     self.zoom_extents(false, true);
                     return true;
@@ -4155,6 +4157,7 @@ impl App {
                 self.doc.load_state(state, settings, Some(path.clone()));
                 self.log.push(format!("Opened {} ({n} objects)", path.display()));
                 self.exactify_solids();
+                self.repair_curves();
                 self.zoom_extents(false, true);
                 true
             }
@@ -4163,6 +4166,27 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Lines that run out and back along themselves (they read as closed, so they cannot be
+    /// joined, trimmed or filleted) become plain lines again.
+    fn repair_curves(&mut self) {
+        let bad: Vec<(ObjectId, tri_geom::NurbsCurve)> = self
+            .doc
+            .objects()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => c.retraced_line().map(|l| (o.id, l)),
+                _ => None,
+            })
+            .collect();
+        if bad.is_empty() {
+            return;
+        }
+        let n = bad.len();
+        for (id, line) in bad {
+            self.doc.replace_geometry(id, Geometry::Curve(line));
+        }
+        self.log.push(format!("{n} lines that doubled back on themselves were made plain lines again."));
     }
 
     /// Look for a newer version in the background (`manual`: asked for, always report).
@@ -6305,6 +6329,35 @@ mod tests {
             assert!(has_circle(&app.runner.preview(app.cursor.map(|c| c.world), &app.doc)), "{name}: base circle vanishes at height 0");
             assert!(has_circle(&app.runner.preview(None, &app.doc)), "{name}: base circle vanishes without a cursor");
         }
+    }
+
+    #[test]
+    fn join_connects_a_line_to_an_arc_and_near_misses() {
+        use tri_geom::NurbsCurve;
+        let mut app = app_with_rect();
+        let l = NurbsCurve::line(DVec3::new(0.0, 0.0, 0.0), DVec3::new(10.0, 0.0, 0.0)).unwrap();
+        let a = NurbsCurve::arc(&Plane { origin: DVec3::new(10.0, 5.0, 0.0), ..Plane::world_xy() }, 5.0, -std::f64::consts::FRAC_PI_2, 0.0).unwrap();
+        // a second line that stops 0.0005 short of the arc's far end
+        let end = a.end_point();
+        let l2 = NurbsCurve::line(end + DVec3::new(0.0005, 0.0, 0.0), end + DVec3::new(0.0005, 8.0, 0.0)).unwrap();
+        let ids: Vec<ObjectId> = [l, a, l2].into_iter().map(|c| app.doc.add(Geometry::Curve(c))).collect();
+        app.start_command("Join");
+        app.with_ctx(|r, c| r.feed(Input::Objects(ids), c));
+        let curves = app.doc.objects().filter(|o| matches!(o.geometry, Geometry::Curve(_))).count();
+        assert_eq!(curves, 1, "{:?}", app.log.last());
+    }
+
+    #[test]
+    fn a_line_doubled_back_is_made_plain_again() {
+        let mut app = app_with_rect();
+        let a = DVec3::new(0.0, 0.0, 0.0);
+        let b = DVec3::new(3.0, 0.0, 0.0);
+        let bad = tri_geom::NurbsCurve::new(1, vec![a, b, a], vec![1.0; 3], vec![0.0, 0.0, 3.0, 4.0, 4.0]).unwrap();
+        assert!(bad.is_closed());
+        let id = app.doc.add(Geometry::Curve(bad));
+        app.repair_curves();
+        let Some(Geometry::Curve(c)) = app.doc.get(id).map(|o| o.geometry.clone()) else { panic!() };
+        assert!(!c.is_closed() && c.control_points.len() == 2);
     }
 
     #[test]

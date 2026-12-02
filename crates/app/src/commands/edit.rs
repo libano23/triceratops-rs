@@ -649,6 +649,37 @@ impl Command for MirrorCmd {
 
 pub struct JoinCmd;
 
+/// Join two curves end to end, whatever their degrees (a line and an arc make one curve) and
+/// whichever ends meet, when the ends are within `tol` of each other: the end of `b` is moved
+/// onto that of `a` so the result is one connected curve.
+pub fn join_curves(a: &NurbsCurve, b: &NurbsCurve, tol: f64) -> Option<NurbsCurve> {
+    // a curve that is closed has no ends to join
+    if a.is_closed() || b.is_closed() {
+        return None;
+    }
+    let reversed = |c: &NurbsCurve| {
+        let mut r = c.clone();
+        r.reverse();
+        r
+    };
+    for x in [a.clone(), reversed(a)] {
+        for mut o in [b.clone(), reversed(b)] {
+            let gap = (x.end_point() - o.start_point()).length();
+            if gap > tol {
+                continue;
+            }
+            if gap > 1e-9 {
+                // the other curve starts on the end of this one
+                o.control_points[0] = x.end_point();
+            }
+            if let Ok(j) = x.join_any(&o) {
+                return Some(j);
+            }
+        }
+    }
+    None
+}
+
 impl Command for JoinCmd {
     fn start(&mut self, _ctx: &mut CmdCtx) -> Step {
         Prompt::objects("Select object to join", ObjFilter::Any, 2).step()
@@ -669,7 +700,8 @@ impl Command for JoinCmd {
         }
         ctx.doc.begin_undo("Join");
         let mut joined = 0;
-        // curves: greedy chaining
+        // curves: greedy chaining, within the document's tolerance
+        let tol = ctx.doc.settings.absolute_tolerance.max(1e-6);
         let mut remaining = curves;
         while let Some((first_id, mut chain)) = remaining.pop() {
             let mut used = vec![first_id];
@@ -679,12 +711,7 @@ impl Command for JoinCmd {
                 let mut i = 0;
                 while i < remaining.len() {
                     let (id, c) = &remaining[i];
-                    if let Ok(j) = chain.join(c) {
-                        chain = j;
-                        used.push(*id);
-                        remaining.remove(i);
-                        progress = true;
-                    } else if let Ok(j) = c.join(&chain) {
+                    if let Some(j) = join_curves(&chain, c, tol) {
                         chain = j;
                         used.push(*id);
                         remaining.remove(i);
@@ -733,7 +760,7 @@ impl Command for JoinCmd {
             joined += meshes.len();
         }
         if joined == 0 {
-            ctx.log("Unable to join the selected objects (curves must meet end to end and share the same degree).");
+            ctx.log("Unable to join the selected objects (curves must meet end to end, within the tolerance).");
         } else {
             ctx.log(format!("{joined} objects joined."));
         }
