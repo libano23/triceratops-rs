@@ -780,6 +780,28 @@ impl CommandRunner {
         }
     }
 
+    /// A command that has not been answered yet is started again on the construction plane of
+    /// the view the first click came from (`ctx`), when that is not the view it was started in:
+    /// the shape is then drawn in the plane the user sees, not in that of another view.
+    pub fn replant(&mut self, ctx: &mut CmdCtx) -> bool {
+        if !self.recorded.is_empty() || self.job.is_some() || !self.ambient.as_ref().is_some_and(|a| a.cplane != ctx.cplane) {
+            return false;
+        }
+        let Some(name) = self.active.as_ref().map(|(n, _)| n.clone()) else { return false };
+        let Some(mut cmd) = registry::create_command(&name) else { return false };
+        self.ambient = Some(previews::Ambient::of(ctx));
+        self.trial_cache.take();
+        match cmd.start(ctx) {
+            Step::Prompt(p) => {
+                self.active = Some((name, cmd));
+                self.prompt = Some(p);
+            }
+            // it cannot be started again as it was (it did something at once): left as it is
+            _ => return false,
+        }
+        true
+    }
+
     pub fn feed(&mut self, input: Input, ctx: &mut CmdCtx) {
         let Some((_, cmd)) = self.active.as_mut() else {
             return;

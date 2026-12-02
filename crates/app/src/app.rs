@@ -2528,6 +2528,8 @@ impl App {
             self.constraints.direction = None;
             self.one_shot_snap = None;
             let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
+            // the first click decides the plane the shape is drawn in: that of the view it is in
+            self.with_ctx(|r, ctx| r.replant(ctx));
             self.with_ctx(|r, ctx| r.feed(Input::Point(p), ctx));
             self.after_command_step(&before);
             return;
@@ -6215,6 +6217,37 @@ mod tests {
                 let (got, want) = ([p.x, p.y, p.z][axis], [start.x, start.y, start.z][axis]);
                 assert!((got - want).abs() < 1e-6, "viewport {vp}, ortho {ortho}: coordinate {axis} is {got}, expected {want} ({p:?})");
             }
+        }
+    }
+
+    /// A rectangle drawn by clicking in a view lies in that view's plane, whichever view was
+    /// active when the command was started.
+    #[test]
+    fn box_follows_the_view_it_is_clicked_in() {
+        // (view started from, view clicked in): Top 0, Perspective 1, Front 2, Right 3
+        for (started, clicked) in [(2usize, 0usize), (3, 0), (0, 2), (1, 3), (0, 0), (2, 2)] {
+            let mut app = app_with_rect();
+            app.active = started;
+            app.zoom_extents(false, true);
+            app.start_command("Box");
+            let plane = app.viewports[clicked].cplane();
+            let (a, b) = (plane.point_at_3(2.0, 3.0, 0.0), plane.point_at_3(22.0, 13.0, 0.0));
+            let at = |app: &App, p: DVec3| {
+                let v = &app.viewports[clicked];
+                v.camera.project(&v.rect, p).unwrap().0
+            };
+            let (sa, sb) = (at(&app, a), at(&app, b));
+            // the mouse is over the view it will click in
+            app.update_cursor(clicked, sa);
+            app.viewport_click(clicked, sa, false, false);
+            app.update_cursor(clicked, sb);
+            app.viewport_click(clicked, sb, false, false);
+            app.with_ctx(|r, c| r.feed(Input::Number(5.0), c));
+            let id = app.doc.objects().last().unwrap_or_else(|| panic!("no box (started {started}, clicked {clicked}): {:?}", app.log)).id;
+            let bb = app.doc.get(id).unwrap().geometry.bounding_box();
+            let mut d = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z];
+            d.sort_by(|a, b| a.total_cmp(b));
+            assert!((d[0] - 5.0).abs() < 1e-6 && (d[1] - 10.0).abs() < 1e-6 && (d[2] - 20.0).abs() < 1e-6, "started in {started}, clicked in {clicked}: box sizes {d:?}");
         }
     }
 
