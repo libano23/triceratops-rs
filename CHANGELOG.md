@@ -5,6 +5,37 @@ becomes its release notes and is what the program shows when it offers an update
 before tagging a release, rename "Unreleased" to the version and date (see
 [docs/RELEASING.md](docs/RELEASING.md)).
 
+## 0.6.1 - 2026-12-02
+
+### Changed
+
+* Long work no longer freezes the window. MeshToNURB, and the rebuilding of solids as exact ones
+  (after a command, and when a file is opened), run on a worker thread; the status bar shows a
+  progress bar (filled as far as the stage knows, a sliding block otherwise), what it is doing,
+  and a Cancel button (Esc too). Cancelling a command's rebuild undoes the command.
+
+### Fixed
+
+* A Box (or any shape drawn by clicking points) started while another view was active, and
+  clicked in this one, came out flat: it was drawn in the plane of the view that was active at
+  the start, so it showed as a line. The first click now decides: the command takes the
+  construction plane of the view it is clicked in.
+* With Ortho on, the opposite corner of a Box, Rectangle, Plane, window or grid was forced onto
+  an axis from the first corner, so the shape came out flat, as a line. Ortho no longer applies
+  to a question that asks for the other corner.
+* The shape a click has drawn (a Cylinder's or Cone's base circle, and in general what the
+  previous question showed) no longer disappears while the next question has nothing to show,
+  for example the height before the cursor has moved away from the base plane.
+* A line (or any command with a base point) that starts on a raised point, such as a snap on an
+  object above the construction plane, now stays on the plane through that point in every view,
+  with Ortho on or off, instead of drifting back to the plane through the origin.
+* MeshToNURB gives an exact solid from a closed mesh in more cases: the mesh is welded, its
+  T-junctions split, its triangles turned the same way and outwards, and small holes capped
+  (by ear clipping, so concave holes are filled without overlaps) before it is converted. Vertices
+  closer than a few hundred-thousandths of the mesh's size are merged too: the kernel could not tell
+  the ends of such tiny edges apart and refused the solid. Large
+  meshes are sewn without first trying every face as a prism axis.
+
 ## 0.6.0 - 2026-11-30
 
 ### Changed

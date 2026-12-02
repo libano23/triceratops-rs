@@ -345,7 +345,7 @@ fn runs_of(loops: &mut [Lp], mut labels: Vec<Vec<Option<usize>>>, step: f64, dia
         for &(k, vi) in &own_at[li] {
             let mut best = (f64::INFINITY, k, 0.0);
             for j in 0..8 {
-                let kk = (k + n + j - 4) % n;
+                let kk = (k + 8 * n + j - 4) % n;
                 let (d, t) = seg_distance(verts[vi], l.p[kk], l.p[(kk + 1) % n]);
                 if d < best.0 {
                     best = (d, kk, t);

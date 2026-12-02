@@ -606,6 +606,30 @@ struct Replay {
     cancelled: bool,
 }
 
+/// A rebuild of solids as exact ones, running on a worker thread.
+#[cfg(feature = "kernel-solidcore")]
+struct ExactJob {
+    label: String,
+    token: tri_geom::job::Token,
+    started: std::time::Instant,
+    /// Esc was pressed: the worker stops at the next solid.
+    cancelled: bool,
+    /// The solids it was given, to be sure they are still there when it ends.
+    items: Vec<(ObjectId, tri_geom::Brep)>,
+    handle: std::thread::JoinHandle<Vec<Result<tri_geom::Brep, String>>>,
+    kind: ExactKind,
+    /// Whether the model had unsaved changes when it started (the rebuild is not one).
+    modified: bool,
+}
+
+#[cfg(feature = "kernel-solidcore")]
+enum ExactKind {
+    /// The solids a command has just made; what it still has to do waits for them.
+    Command { before: Vec<ObjectId>, inputs: Vec<ObjectId>, name: String },
+    /// Those of a model just opened.
+    Open,
+}
+
 pub struct App {
     /// Ask the renderer to reload texture files.
     pub refresh_textures: bool,
@@ -744,6 +768,9 @@ pub struct App {
     command_name: String,
     /// Closed solids without an exact body when the running command started (a command is judged by what it adds to them).
     inexact_before: std::collections::HashSet<ObjectId>,
+    /// Solids being rebuilt as exact ones on a worker thread.
+    #[cfg(feature = "kernel-solidcore")]
+    exact_job: Option<ExactJob>,
     /// The running command was started by an assistant.
     pub assistant_owns_command: bool,
     /// Script lines waiting for the running job to end, and whether an assistant sent them.
@@ -878,6 +905,8 @@ impl App {
             undo_mark: 0,
             command_name: String::new(),
             inexact_before: Default::default(),
+            #[cfg(feature = "kernel-solidcore")]
+            exact_job: None,
             assistant_owns_command: false,
             pending_lines: Vec::new(),
             pending_assistant: false,
@@ -1593,14 +1622,17 @@ impl App {
 
     /// The job the running command waits for, as the status bar shows it.
     pub fn job_status(&self) -> Option<crate::jobs::JobStatus> {
-        let j = self.runner.job()?;
+        let Some(j) = self.runner.job() else { return self.exact_status() };
         let (stage, count) = j.token.snapshot();
-        Some(crate::jobs::JobStatus { label: j.label.clone(), elapsed: j.started.elapsed(), stage, count, cancelling: j.cancelled.is_some() })
+        Some(crate::jobs::JobStatus { label: j.label.clone(), elapsed: j.started.elapsed(), stage, count, fraction: j.token.fraction(), cancelling: j.cancelled.is_some() })
     }
 
     /// Stop the running job (Esc does this through `cancel`). False when none runs.
     pub fn cancel_job(&mut self, reason: &str) -> bool {
         self.pending_lines.clear();
+        if self.cancel_exact_job() {
+            return true;
+        }
         if self.runner.job().is_some() {
             if let Some(rp) = self.replay.as_mut() {
                 // a cancelled history update stops the whole chain of updates
@@ -1614,7 +1646,7 @@ impl App {
     /// Wait for the running job and the script lines queued behind it (tests and headless use).
     #[cfg(test)]
     pub fn settle(&mut self) {
-        while self.runner.job().is_some() || !self.pending_lines.is_empty() || self.locust.solving().is_some() {
+        while self.job_running() || !self.pending_lines.is_empty() || self.locust.solving().is_some() {
             let polled = self.poll_job() | self.locust.poll();
             if !polled {
                 std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1625,6 +1657,14 @@ impl App {
     /// Called every frame: when the job has ended, apply its result and run the script lines
     /// that waited for it. True when a job ended.
     pub fn poll_job(&mut self) -> bool {
+        if self.poll_exact_job() {
+            if self.replay.is_some() {
+                self.advance_replay();
+            } else {
+                self.run_lines_waiting_for_job();
+            }
+            return true;
+        }
         if !self.runner.job().is_some_and(|j| j.is_finished()) {
             return false;
         }
@@ -1641,18 +1681,34 @@ impl App {
         self.after_command_step(&before);
         self.process_requests();
         self.assistant_mode = was;
-        if self.runner.job().is_none() && !self.pending_lines.is_empty() && self.pending_assistant && !self.cmd_text.trim().is_empty() {
+        self.run_lines_waiting_for_job();
+        true
+    }
+
+    /// The script lines that waited for a job run now it has ended (unless the user started typing).
+    fn run_lines_waiting_for_job(&mut self) {
+        let was = self.assistant_mode;
+        if !self.job_running() && !self.pending_lines.is_empty() && self.pending_assistant && !self.cmd_text.trim().is_empty() {
             // the user started typing meanwhile: their text wins over the assistant's queue
             let n = std::mem::take(&mut self.pending_lines).len();
             self.log.push(format!("{n} assistant command line(s) abandoned: the user is typing."));
         }
-        if self.runner.job().is_none() && !self.pending_lines.is_empty() {
+        if !self.job_running() && !self.pending_lines.is_empty() {
             let lines = std::mem::take(&mut self.pending_lines);
             self.assistant_mode = self.pending_assistant;
             self.run_script_lines(&lines);
             self.assistant_mode = was;
         }
-        true
+    }
+
+    /// The label of the running job, if there is one.
+    fn job_label(&self) -> Option<String> {
+        self.job_status().map(|j| j.label)
+    }
+
+    /// A job runs: the command's own, or a rebuild of solids.
+    pub fn job_running(&self) -> bool {
+        self.runner.job().is_some() || self.exact_running()
     }
 
     // ----- command line ---------------------------------------------------
@@ -1664,9 +1720,9 @@ impl App {
     }
 
     fn start_command_typed(&mut self, name: &str, typed: &str) {
-        if let Some(j) = self.runner.job() {
+        if let Some(label) = self.job_label() {
             // the running job keeps its owner (an assistant's stays the assistant's)
-            let msg = format!("{} is running — wait for it or press Esc to cancel it.", j.label);
+            let msg = format!("{label} is running — wait for it or press Esc to cancel it.");
             self.log.push(msg);
             return;
         }
@@ -1741,7 +1797,7 @@ impl App {
     /// Carry the replays on as far as they go without waiting for a job.
     fn advance_replay(&mut self) {
         loop {
-            if self.runner.job().is_some() {
+            if self.job_running() {
                 return;
             }
             if let Some(rp) = self.replay.as_mut() {
@@ -1859,12 +1915,16 @@ impl App {
 
     /// Track objects added by the last command (SelLast) and keep the pick order in sync.
     fn after_command_step(&mut self, before: &[ObjectId]) {
+        self.after_command_step_with(before, true);
+    }
+
+    /// `exact_check`: look for solids the command made without an exact body (not again once they were rebuilt).
+    fn after_command_step_with(&mut self, before: &[ObjectId], exact_check: bool) {
         if !self.runner.is_active() {
             let added: Vec<ObjectId> = self.doc.objects().map(|o| o.id).filter(|id| !before.contains(id)).collect();
             let inputs: Vec<ObjectId> = self.runner.finished.as_ref().map(|(_, inputs)| inputs.iter().flat_map(|i| match i { Input::Objects(v) => v.clone(), Input::Pick(id, _) => vec![*id], _ => Vec::new() }).collect()).unwrap_or_default();
-            if self.exactify_added(&inputs) {
-                // refused and undone: nothing of the command is left to record or constrain
-                self.runner.finished = None;
+            if exact_check && self.exactify_added(before, &inputs) {
+                // rebuilding its solids (the rest happens when that ends), or refused and undone
                 return;
             }
             if !added.is_empty() {
@@ -1937,8 +1997,8 @@ impl App {
     pub fn submit(&mut self) {
         let text = std::mem::take(&mut self.cmd_text).trim().to_string();
         self.autocomplete_index = None;
-        if let Some(j) = self.runner.job() {
-            let msg = format!("{} is running — wait for it or press Esc to cancel it.", j.label);
+        if let Some(label) = self.job_label() {
+            let msg = format!("{label} is running — wait for it or press Esc to cancel it.");
             self.log.push(msg);
             return;
         }
@@ -2150,7 +2210,7 @@ impl App {
         self.window_drag = None;
         self.drag_move = None;
         self.popup_toolbar = None;
-        if self.runner.job().is_some() {
+        if self.job_running() {
             let reason = if self.assistant_mode { "cancelled" } else { "cancelled by the user" };
             self.cancel_job(reason);
         } else if self.runner.is_active() {
@@ -2282,7 +2342,13 @@ impl App {
             }
         }
 
-        // construction plane
+        // construction plane: once a point has been placed, the plane parallel to the view's
+        // construction plane that passes through it, so a line started on a raised point stays at
+        // that height (or depth) instead of drifting back to the origin plane
+        let mut cplane = cplane;
+        if let Some(b) = base {
+            cplane.origin += cplane.z_axis * (b - cplane.origin).dot(cplane.z_axis);
+        }
         let mut p = match cplane.intersect_ray(&ray) {
             Some(t) if t > 0.0 || cam.projection == Projection::Parallel => ray.at(t),
             _ => {
@@ -2306,7 +2372,7 @@ impl App {
                 let dir = cplane.x_axis * c + cplane.y_axis * s;
                 let d = (p - b).dot(dir);
                 p = b + dir * d;
-            } else if self.aids.ortho != self.shift_down {
+            } else if self.aids.ortho != self.shift_down && !self.runner.asks_for_a_corner() {
                 let d = p - b;
                 let (du, dv, dw) = (d.dot(cplane.x_axis), d.dot(cplane.y_axis), d.dot(cplane.z_axis));
                 let step = self.aids.ortho_angle.to_radians().max(1e-6);
@@ -2462,6 +2528,8 @@ impl App {
             self.constraints.direction = None;
             self.one_shot_snap = None;
             let before: Vec<ObjectId> = self.doc.objects().map(|o| o.id).collect();
+            // the first click decides the plane the shape is drawn in: that of the view it is in
+            self.with_ctx(|r, ctx| r.replant(ctx));
             self.with_ctx(|r, ctx| r.feed(Input::Point(p), ctx));
             self.after_command_step(&before);
             return;
@@ -3836,75 +3904,209 @@ impl App {
     }
 
     /// Rebuild the solids of the open model that have no exact body (every solid from a file,
-    /// whatever program wrote it) on the solid kernel. Those the kernel cannot rebuild stay as
-    /// they are and are listed.
+    /// whatever program wrote it) on the solid kernel, on a worker thread (the status bar shows
+    /// how far it is). Those the kernel cannot rebuild stay as they are and are listed.
     #[cfg(feature = "kernel-solidcore")]
     pub fn exactify_solids(&mut self) {
+        self.drop_exact_job();
         let todo: Vec<(ObjectId, tri_geom::Brep)> = self.doc.objects().filter_map(|o| match &o.geometry {
             Geometry::Brep(b) if b.closed && tri_kernel::Solid::from_exact(b).is_none() => Some((o.id, b.clone())),
             _ => None,
         }).collect();
-        if todo.is_empty() {
-            return;
-        }
-        let (mut done, mut failed) = (0, Vec::new());
-        for (id, b) in todo {
-            match tri_kernel::exactify(&b) {
-                Ok(exact) => {
-                    self.doc.replace_geometry(id, Geometry::Brep(exact));
-                    done += 1;
-                }
-                Err(e) => failed.push(format!("#{id}: {e}")),
-            }
-        }
-        self.doc.modified = false;
-        if done > 0 {
-            self.log.push(format!("{done} solids were rebuilt as exact solids."));
-        }
-        for f in failed {
-            self.log.push(format!("Not an exact solid, left as it is: {f}"));
+        if !todo.is_empty() {
+            self.start_exact_job("Exact solids".into(), todo, ExactKind::Open);
         }
     }
 
     #[cfg(not(feature = "kernel-solidcore"))]
     pub fn exactify_solids(&mut self) {}
 
-    /// A solid a command has just made without an exact body is rebuilt on the kernel; if the
-    /// kernel cannot rebuild it the command is refused and undone (true then): no solid is made
-    /// that is not exact. A command run on solids that were already not exact (copies, moves) is
-    /// only warned about, so those can still be handled.
+    /// A solid a command has just made without an exact body is rebuilt on the kernel, on a
+    /// worker thread; if the kernel cannot rebuild it the command is refused and undone: no
+    /// solid is made that is not exact. A command run on solids that were already not exact
+    /// (copies, moves) is only warned about, so those can still be handled. True when the
+    /// command's solids are being rebuilt: the rest of its bookkeeping waits for that
+    /// (`finish_exact_job`).
     #[cfg(feature = "kernel-solidcore")]
-    fn exactify_added(&mut self, inputs: &[ObjectId]) -> bool {
-        let mut refused: Vec<String> = Vec::new();
+    fn exactify_added(&mut self, before: &[ObjectId], inputs: &[ObjectId]) -> bool {
         // what the command made or closed: closed solids with no exact body that it did not start with
-        let fresh: Vec<ObjectId> = self.doc.objects().filter(|o| matches!(&o.geometry, Geometry::Brep(b) if b.closed && b.exact_valid().is_none()) && !self.inexact_before.contains(&o.id)).map(|o| o.id).collect();
-        for id in &fresh {
-            let Some(Geometry::Brep(b)) = self.doc.get(*id).map(|o| o.geometry.clone()) else { continue };
-            match tri_kernel::exactify(&b) {
-                Ok(exact) => {
-                    self.doc.replace_geometry(*id, Geometry::Brep(exact));
-                }
-                Err(e) => refused.push(format!("{e}")),
-            }
-        }
-        let Some(why) = refused.first().cloned() else { return false };
-        let name = self.command_name.clone();
-        if inputs.iter().any(|i| self.inexact_before.contains(i)) {
-            self.log.push(format!("{name}: the result is not an exact solid, as its input was not ({why})."));
+        let fresh: Vec<(ObjectId, tri_geom::Brep)> = self
+            .doc
+            .objects()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Brep(b) if b.closed && b.exact_valid().is_none() && !self.inexact_before.contains(&o.id) => Some((o.id, b.clone())),
+                _ => None,
+            })
+            .collect();
+        if fresh.is_empty() {
             return false;
         }
-        let undone = self.doc.undo_to(self.undo_mark);
-        if undone > 0 {
-            self.log.push(format!("{name} was refused and undone: it would make a solid that is not exact ({why})."));
-        } else {
-            self.log.push(format!("{name} made a solid that is not exact ({why}) and could not be undone."));
-        }
+        let name = self.command_name.clone();
+        self.start_exact_job(name.clone(), fresh, ExactKind::Command { before: before.to_vec(), inputs: inputs.to_vec(), name });
         true
     }
 
     #[cfg(not(feature = "kernel-solidcore"))]
-    fn exactify_added(&mut self, _inputs: &[ObjectId]) -> bool {
+    fn exactify_added(&mut self, _before: &[ObjectId], _inputs: &[ObjectId]) -> bool {
         false
+    }
+
+    /// Start rebuilding `items` on a worker thread. One that ends within a moment is finished
+    /// here and now, as if it had run inline.
+    #[cfg(feature = "kernel-solidcore")]
+    fn start_exact_job(&mut self, label: String, items: Vec<(ObjectId, tri_geom::Brep)>, kind: ExactKind) {
+        let token = tri_geom::job::Token::new();
+        let worker_token = token.clone();
+        let breps: Vec<tri_geom::Brep> = items.iter().map(|(_, b)| b.clone()).collect();
+        let handle = std::thread::Builder::new()
+            .name("job: exact solids".into())
+            .spawn(move || {
+                let _guard = tri_geom::job::install(worker_token);
+                let n = breps.len() as u64;
+                let mut out = Vec::with_capacity(breps.len());
+                for (i, b) in breps.iter().enumerate() {
+                    if tri_geom::job::check().is_err() {
+                        out.push(Err("cancelled".to_string()));
+                        continue;
+                    }
+                    if n > 1 {
+                        tri_geom::job::stage("solids");
+                        tri_geom::job::total(n);
+                        let _ = tri_geom::job::checkpoint(i as u64);
+                    }
+                    out.push(tri_kernel::exactify(b).map_err(|e| e.to_string()));
+                }
+                out
+            })
+            .expect("spawn job thread");
+        let modified = self.doc.modified;
+        self.exact_job = Some(ExactJob { label, token, started: std::time::Instant::now(), cancelled: false, items, handle, kind, modified });
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(150) && !self.exact_job.as_ref().is_some_and(|j| j.handle.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if self.exact_job.as_ref().is_some_and(|j| j.handle.is_finished()) {
+            self.finish_exact_job();
+        }
+    }
+
+    /// Forget a rebuild that is no longer wanted (another model replaces the one it was for).
+    #[cfg(feature = "kernel-solidcore")]
+    fn drop_exact_job(&mut self) {
+        if let Some(j) = self.exact_job.take() {
+            j.token.cancel();
+        }
+    }
+
+    /// When the rebuild has ended, apply it. True when it ended.
+    #[cfg(feature = "kernel-solidcore")]
+    fn poll_exact_job(&mut self) -> bool {
+        if !self.exact_job.as_ref().is_some_and(|j| j.handle.is_finished()) {
+            return false;
+        }
+        self.finish_exact_job();
+        true
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn poll_exact_job(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    fn exact_running(&self) -> bool {
+        self.exact_job.is_some()
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn exact_running(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "kernel-solidcore")]
+    fn exact_status(&self) -> Option<crate::jobs::JobStatus> {
+        let j = self.exact_job.as_ref()?;
+        let (stage, count) = j.token.snapshot();
+        Some(crate::jobs::JobStatus { label: j.label.clone(), elapsed: j.started.elapsed(), stage, count, fraction: j.token.fraction(), cancelling: j.cancelled })
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn exact_status(&self) -> Option<crate::jobs::JobStatus> {
+        None
+    }
+
+    /// Ask the running rebuild to stop; false when none runs.
+    #[cfg(feature = "kernel-solidcore")]
+    fn cancel_exact_job(&mut self) -> bool {
+        let Some(j) = self.exact_job.as_mut() else { return false };
+        j.token.cancel();
+        j.cancelled = true;
+        true
+    }
+
+    #[cfg(not(feature = "kernel-solidcore"))]
+    fn cancel_exact_job(&mut self) -> bool {
+        false
+    }
+
+    /// Apply what the worker made: exact solids replace the legacy ones. A command whose solids
+    /// could not be rebuilt (or whose rebuild was cancelled) is undone; otherwise its bookkeeping
+    /// (selection, history, constraints) goes on where it left off.
+    #[cfg(feature = "kernel-solidcore")]
+    fn finish_exact_job(&mut self) {
+        let Some(job) = self.exact_job.take() else { return };
+        let ExactJob { label, items, handle, kind, cancelled, modified, .. } = job;
+        let results = handle.join().unwrap_or_else(|_| items.iter().map(|_| Err("the solid kernel failed".to_string())).collect());
+        let mut refused: Vec<String> = Vec::new();
+        let mut done = 0;
+        for ((id, legacy), r) in items.iter().zip(results) {
+            match r {
+                Ok(exact) => {
+                    // still the solid the worker was given (the model may have been replaced or edited since)
+                    let same = matches!(self.doc.get(*id).map(|o| &o.geometry), Some(Geometry::Brep(b)) if b.closed && b.exact_valid().is_none() && b.faces.len() == legacy.faces.len() && b.bounding_box().min == legacy.bounding_box().min && b.bounding_box().max == legacy.bounding_box().max);
+                    if same {
+                        self.doc.replace_geometry(*id, Geometry::Brep(exact));
+                        done += 1;
+                    }
+                }
+                Err(e) => refused.push(e),
+            }
+        }
+        match kind {
+            ExactKind::Open => {
+                self.doc.modified = modified;
+                if cancelled {
+                    self.log.push("Exact solids cancelled: the solids are left as they are.".to_string());
+                    return;
+                }
+                if done > 0 {
+                    self.log.push(format!("{done} solids were rebuilt as exact solids."));
+                }
+                for e in refused {
+                    self.log.push(format!("Not an exact solid, left as it is: {e}"));
+                }
+            }
+            ExactKind::Command { before, inputs, name } => {
+                let why = if cancelled { Some("cancelled".to_string()) } else { refused.first().cloned() };
+                if let Some(why) = why {
+                    if !cancelled && inputs.iter().any(|i| self.inexact_before.contains(i)) {
+                        self.log.push(format!("{name}: the result is not an exact solid, as its input was not ({why})."));
+                    } else {
+                        let undone = self.doc.undo_to(self.undo_mark);
+                        let msg = match (cancelled, undone > 0) {
+                            (true, true) => format!("{label} cancelled by the user and undone."),
+                            (true, false) => format!("{label} cancelled, but could not be undone."),
+                            (false, true) => format!("{name} was refused and undone: it would make a solid that is not exact ({why})."),
+                            (false, false) => format!("{name} made a solid that is not exact ({why}) and could not be undone."),
+                        };
+                        self.log.push(msg);
+                        self.runner.finished = None;
+                        return;
+                    }
+                }
+                self.after_command_step_with(&before, false);
+            }
+        }
     }
 
     /// Open a model; false when it could not be read (the model on screen is then left as it was).
@@ -4822,7 +5024,7 @@ impl App {
             if line.starts_with("//") {
                 continue;
             }
-            if self.runner.job().is_some() {
+            if self.job_running() {
                 if line.eq_ignore_ascii_case("_cancel") || line.eq_ignore_ascii_case("_escape") {
                     self.cancel();
                     continue;
@@ -5993,6 +6195,118 @@ mod tests {
         assert!(app.overlay_batches[1].xray_lines.len() >= 2, "no ghost of the extrusion");
     }
 
+    /// A line that starts on a raised point (z = 10, or x or y when drawn in the side views) stays
+    /// on the plane through that point in every view, with Ortho on or off, instead of falling
+    /// back to the construction plane through the origin.
+    #[test]
+    fn line_from_a_raised_point_stays_on_its_plane() {
+        let start = DVec3::new(3.0, 4.0, 10.0);
+        // (viewport, a point to aim at, which coordinate must stay that of the start)
+        let cases = [(0usize, DVec3::new(30.0, 20.0, 0.0), 2usize), (2, DVec3::new(30.0, 0.0, 25.0), 1), (3, DVec3::new(0.0, 30.0, 25.0), 0)];
+        for ortho in [false, true] {
+            for (vp, aim, axis) in cases {
+                let mut app = app_with_rect();
+                app.aids.ortho = ortho;
+                app.aids.osnap = Default::default();
+                app.active = vp;
+                app.start_command("Line");
+                app.with_ctx(|r, c| r.feed(Input::Point(start), c));
+                app.zoom_extents(false, true);
+                let s = screen_of(&app, aim);
+                let (p, _) = app.snapped_point(vp, s);
+                let (got, want) = ([p.x, p.y, p.z][axis], [start.x, start.y, start.z][axis]);
+                assert!((got - want).abs() < 1e-6, "viewport {vp}, ortho {ortho}: coordinate {axis} is {got}, expected {want} ({p:?})");
+            }
+        }
+    }
+
+    /// A rectangle drawn by clicking in a view lies in that view's plane, whichever view was
+    /// active when the command was started.
+    #[test]
+    fn box_follows_the_view_it_is_clicked_in() {
+        // (view started from, view clicked in): Top 0, Perspective 1, Front 2, Right 3
+        for (started, clicked) in [(2usize, 0usize), (3, 0), (0, 2), (1, 3), (0, 0), (2, 2)] {
+            let mut app = app_with_rect();
+            app.active = started;
+            app.zoom_extents(false, true);
+            app.start_command("Box");
+            let plane = app.viewports[clicked].cplane();
+            let (a, b) = (plane.point_at_3(2.0, 3.0, 0.0), plane.point_at_3(22.0, 13.0, 0.0));
+            let at = |app: &App, p: DVec3| {
+                let v = &app.viewports[clicked];
+                v.camera.project(&v.rect, p).unwrap().0
+            };
+            let (sa, sb) = (at(&app, a), at(&app, b));
+            // the mouse is over the view it will click in
+            app.update_cursor(clicked, sa);
+            app.viewport_click(clicked, sa, false, false);
+            app.update_cursor(clicked, sb);
+            app.viewport_click(clicked, sb, false, false);
+            app.with_ctx(|r, c| r.feed(Input::Number(5.0), c));
+            let id = app.doc.objects().last().unwrap_or_else(|| panic!("no box (started {started}, clicked {clicked}): {:?}", app.log)).id;
+            let bb = app.doc.get(id).unwrap().geometry.bounding_box();
+            let mut d = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z];
+            d.sort_by(|a, b| a.total_cmp(b));
+            assert!((d[0] - 5.0).abs() < 1e-6 && (d[1] - 10.0).abs() < 1e-6 && (d[2] - 20.0).abs() < 1e-6, "started in {started}, clicked in {clicked}: box sizes {d:?}");
+        }
+    }
+
+    /// Ortho keeps a line on an axis; it must not do that to the opposite corner of a rectangle
+    /// or a box, which would flatten it into a line.
+    #[test]
+    fn ortho_does_not_flatten_a_rectangle_corner() {
+        for name in ["Box", "Rectangle", "Plane"] {
+            for view in 0..4usize {
+                let mut app = app_with_rect();
+                app.aids.ortho = true;
+                app.active = view;
+                app.zoom_extents(false, true);
+                app.start_command(name);
+                let plane = app.viewports[view].cplane();
+                let at = |app: &App, p: DVec3| {
+                    let v = &app.viewports[view];
+                    v.camera.project(&v.rect, p).unwrap().0
+                };
+                let (a, b) = (plane.point_at_3(2.0, 3.0, 0.0), plane.point_at_3(22.0, 13.0, 0.0));
+                let (sa, sb) = (at(&app, a), at(&app, b));
+                app.update_cursor(view, sa);
+                app.viewport_click(view, sa, false, false);
+                app.update_cursor(view, sb);
+                let w = app.cursor.unwrap().world;
+                assert!((w - b).length() < 1e-6, "{name} in view {view}: the other corner moved from {b:?} to {w:?}");
+                app.with_ctx(|r, c| r.feed(Input::Cancel, c));
+            }
+        }
+    }
+
+    /// The shape a click has drawn stays visible while the next question has nothing to show:
+    /// a cylinder's base circle when the height is still nothing, or the cursor is off the views.
+    #[test]
+    fn the_base_stays_visible_while_the_height_is_asked() {
+        for name in ["Cylinder", "Cone"] {
+            let mut app = app_with_rect();
+            app.active = 0;
+            app.zoom_extents(false, true);
+            app.start_command(name);
+            let plane = app.viewports[0].cplane();
+            let at = |app: &App, p: DVec3| {
+                let v = &app.viewports[0];
+                v.camera.project(&v.rect, p).unwrap().0
+            };
+            let (c, r) = (plane.point_at_3(5.0, 5.0, 0.0), plane.point_at_3(15.0, 5.0, 0.0));
+            let (sc, sr) = (at(&app, c), at(&app, r));
+            app.update_cursor(0, sc);
+            app.viewport_click(0, sc, false, false);
+            app.update_cursor(0, sr);
+            app.viewport_click(0, sr, false, false);
+            let has_circle = |p: &[Preview]| p.iter().any(|x| matches!(x, Preview::Curve(_) | Preview::Brep(_) | Preview::Surface(_)));
+            // seen from above the height is nothing: the cursor is on the base plane
+            app.update_cursor(0, sr);
+            assert!(has_circle(&app.runner.preview(app.cursor.map(|c| c.world), &app.doc)), "{name}: base circle vanishes at height 0");
+            assert!(has_circle(&app.runner.preview(None, &app.doc)), "{name}: base circle vanishes without a cursor");
+        }
+    }
+
     #[test]
     fn assistants_cannot_run_programs_or_write_files() {
         let mut app = app_with_rect();
@@ -6082,6 +6396,7 @@ mod tests {
         tri_doc::io3dm::save(&doc, &path, false).unwrap();
         let mut app = app_with_rect();
         assert!(app.open_path(path));
+        app.settle();
         let _ = std::fs::remove_dir_all(&dir);
         let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b.clone()) } else { None }).collect();
         assert_eq!(solids.len(), 1, "log: {:?}", app.log);
@@ -6101,6 +6416,7 @@ mod tests {
         let mut app = app_with_rect();
         let id = app.doc.add(Geometry::Surface(wall));
         run(&mut app, "Cap", &[Input::Objects(vec![id])]);
+        app.settle();
         let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { panic!("Cap was undone: {:?}", app.log) };
         assert!(b.closed && tri_kernel::Solid::from_exact(&b).is_some(), "the capped loft is an exact solid; log {:?}", app.log);
         assert!(!app.log.iter().any(|l| l.contains("refused")), "{:?}", app.log);
@@ -6115,6 +6431,7 @@ mod tests {
         let mut app = app_with_rect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/nonsellipse.3dm");
         assert!(app.open_path(path));
+        app.settle();
         let id = app.doc.objects().find(|o| matches!(o.geometry, Geometry::Brep(_))).map(|o| o.id).expect("a face in the file");
         let Some(Geometry::Brep(b)) = app.doc.get(id).map(|o| o.geometry.clone()) else { unreachable!() };
         let (p, n) = b.faces[0].sample();
@@ -6128,6 +6445,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        app.settle();
         assert_eq!(app.doc.len(), before + 1, "the extrusion was made: {:?}", app.log);
         let solid = app.doc.objects().filter_map(|o| if let Geometry::Brep(s) = &o.geometry { Some(s) } else { None }).find(|s| s.closed).expect("a closed solid");
         assert!(tri_kernel::Solid::from_exact(solid).is_some(), "exact: {:?}", app.log);
@@ -6183,6 +6501,7 @@ mod tests {
         let mut app = app_with_rect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models/boolean.3dm");
         assert!(app.open_path(path));
+        app.settle();
         let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
         assert!(!solids.is_empty());
         assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "every solid has an exact body; log: {:?}", app.log);
@@ -6199,6 +6518,7 @@ mod tests {
         ] {
             let mut app = app_with_rect();
             run(&mut app, name, &inputs);
+            app.settle();
             let solids: Vec<_> = app.doc.objects().filter_map(|o| if let Geometry::Brep(b) = &o.geometry { Some(b) } else { None }).collect();
             assert!(!solids.is_empty(), "{name} made no solid: {:?}", app.log);
             assert!(solids.iter().all(|b| tri_kernel::Solid::from_exact(b).is_some()), "{name}: not exact; log {:?}", app.log);

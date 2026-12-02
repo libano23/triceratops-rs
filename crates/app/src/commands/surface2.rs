@@ -674,14 +674,12 @@ impl Command for MeshToNurbCmd {
     fn input(&mut self, input: Input, ctx: &mut CmdCtx) -> Step {
         match input {
             Input::Objects(ids) => {
-                let mut out = Vec::new();
-                for id in ids {
-                    let Some(Geometry::Mesh(m)) = ctx.doc.get(id).map(|o| o.geometry.clone()) else { continue };
-                    if let Some(b) = mesh_to_brep(&m) {
-                        out.push(Geometry::Brep(b));
-                    }
-                }
-                add_selected(ctx, "MeshToNURB", out)
+                let meshes: Vec<tri_geom::Mesh> = ids.iter().filter_map(|id| match ctx.doc.get(*id).map(|o| &o.geometry) {
+                    Some(Geometry::Mesh(m)) => Some(m.clone()),
+                    _ => None,
+                }).collect();
+                // repairing the mesh and making the solid exact take long on a big one: a job, with its bar
+                ctx.try_work("MeshToNURB", move || mesh_to_geometries(&meshes), |out, ctx| add_selected(ctx, "MeshToNURB", out))
             }
             Input::Option(_) => Prompt::objects("Select meshes to convert", ObjFilter::Mesh, 1).step(),
             _ => Step::Cancelled,
@@ -689,10 +687,96 @@ impl Command for MeshToNurbCmd {
     }
 }
 
-/// MeshToNURB: one planar face per triangle.
+/// The polysurfaces of `meshes`; a closed one is made an exact solid (an error when the kernel cannot).
+fn mesh_to_geometries(meshes: &[tri_geom::Mesh]) -> Result<Vec<Geometry>, String> {
+    let mut out = Vec::new();
+    for m in meshes {
+        tri_geom::job::check().map_err(|_| "cancelled".to_string())?;
+        let Some(b) = mesh_to_brep(m) else {
+            tri_geom::job::check().map_err(|_| "cancelled".to_string())?;
+            continue;
+        };
+        #[cfg(feature = "kernel-solidcore")]
+        let b = if b.closed && b.exact_valid().is_none() { tri_kernel::exactify(&b).map_err(|e| format!("it would not be an exact solid ({e})"))? } else { b };
+        out.push(Geometry::Brep(b));
+    }
+    Ok(out)
+}
+
+/// Merge vertices closer than a few hundred-thousandths of the mesh's size (chains of them count as one),
+/// so no triangle keeps an edge too short for the kernel to tell its ends apart; the triangles
+/// that collapse are dropped by the caller.
+fn weld_close(m: &tri_geom::Mesh) -> tri_geom::Mesh {
+    use std::collections::HashMap;
+    let tol = m.bounding_box().diagonal().max(1e-9) * 2.5e-5;
+    let cell = |p: DVec3| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64, (p.z / tol).floor() as i64);
+    let n = m.vertices.len();
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for (i, v) in m.vertices.iter().enumerate() {
+        grid.entry(cell(*v)).or_default().push(i);
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for (i, v) in m.vertices.iter().enumerate() {
+        let c = cell(*v);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) else { continue };
+                    for &j in list {
+                        if j > i && m.vertices[j].distance(*v) <= tol {
+                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                            if a != b {
+                                parent[b.max(a)] = a.min(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = tri_geom::Mesh::new();
+    out.vertices = m.vertices.clone();
+    for t in m.indices.chunks(3) {
+        for &i in t {
+            out.indices.push(find(&mut parent, i as usize) as u32);
+        }
+    }
+    out
+}
+
+/// MeshToNURB: one planar face per triangle. Coincident vertices are welded and T-junctions
+/// (a vertex of one triangle on the edge of its neighbour, as exported tessellations of joined
+/// faces have) are split first, so a watertight mesh gives a closed polysurface.
 pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
+    use crate::commands::mesh3::{clean_mesh, unify_normals};
+    tri_geom::job::stage("repairing the mesh");
+    let mut repaired = unify_normals(&clean_mesh(&weld_close(m).repair_tjunctions()).0);
+    // holes left by a tessellation that dropped some area: capped, so the mesh can be a solid
+    if !repaired.is_closed() {
+        let (filled, n) = tri_geom::mesh_ops::fill_holes(&repaired);
+        if n > 0 {
+            repaired = unify_normals(&filled.repair_tjunctions());
+        }
+    }
+    // a closed mesh faces outwards
+    if repaired.is_closed() && tri_doc::Document::volume_of(&Geometry::Mesh(repaired.clone())).is_some_and(|v| v.0 < 0.0) {
+        repaired.flip();
+    }
+    let m = &repaired;
     let mut faces = Vec::new();
+    tri_geom::job::stage("faces");
+    tri_geom::job::total(m.triangle_count() as u64);
     for t in 0..m.triangle_count() {
+        if t % 256 == 0 && tri_geom::job::checkpoint(t as u64).is_err() {
+            return None;
+        }
         let (a, b, c) = m.triangle(t);
         let n = (b - a).cross(c - a);
         if n.length_squared() < 1e-24 {
@@ -706,7 +790,11 @@ pub fn mesh_to_brep(m: &tri_geom::Mesh) -> Option<Brep> {
     if faces.is_empty() {
         return None;
     }
-    Some(Brep::new(faces))
+    let mut b = Brep::new(faces);
+    if b.closed {
+        b.orient_outward();
+    }
+    Some(b)
 }
 
 // ---- solids ------------------------------------------------------------------------------------
@@ -1152,5 +1240,70 @@ mod sweep_tests {
             }
         }
         assert!(lo > 4.45 && hi < 5.55, "radius between {lo} and {hi}, expected 4.5..5.5");
+    }
+}
+
+#[cfg(test)]
+mod mesh_to_nurb_tests {
+    use super::*;
+
+    fn exact_from(name: &str) -> Result<(), String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_models").join(name);
+        let mut doc = tri_doc::Document::new();
+        if name.ends_with(".3dm") {
+            let (state, _, _) = tri_doc::io3dm::load(&path).map_err(|e| e.to_string())?;
+            doc.state = state;
+        } else {
+            tri_doc::formats::import(&mut doc, &path).map_err(|e| e.to_string())?;
+        }
+        let meshes: Vec<_> = doc.objects().filter_map(|o| if let Geometry::Mesh(m) = &o.geometry { Some(m.clone()) } else { None }).collect();
+        assert!(!meshes.is_empty());
+        for m in meshes {
+            let b = mesh_to_brep(&m).ok_or("no brep")?;
+            assert!(b.closed, "{name}: the polysurface is not closed");
+            tri_kernel::exactify(&b).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The mesh that failed for the user: closed, a torus-like solid with edges a few millionths of its size.
+    #[test]
+    #[ignore = "slow (about 30 s)"]
+    fn user_mesh_becomes_exact() {
+        exact_from("meshtonurbs.3dm").unwrap();
+    }
+
+    #[test]
+    fn stl_mesh_becomes_exact() {
+        exact_from("boolean.stl").unwrap();
+    }
+
+    /// A 10,000-triangle mesh of a free-form solid (slow: kept out of the quick run).
+    #[test]
+    #[ignore]
+    fn large_3mf_mesh_becomes_exact() {
+        exact_from("export.3mf").unwrap();
+    }
+
+    /// A mesh whose triangles point the wrong way, in a mixed order, still gives a solid.
+    #[test]
+    fn mixed_orientation_mesh_becomes_exact() {
+        let mut m = tri_geom::Mesh::cuboid(DVec3::ZERO, DVec3::new(10.0, 20.0, 30.0));
+        for t in (0..m.triangle_count()).step_by(3) {
+            m.indices.swap(t * 3 + 1, t * 3 + 2);
+        }
+        let b = mesh_to_brep(&m).unwrap();
+        assert!(b.closed);
+        tri_kernel::exactify(&b).unwrap();
+    }
+
+    /// A mesh with a triangle left out (a crack) is capped.
+    #[test]
+    fn mesh_with_a_hole_is_capped() {
+        let mut m = tri_geom::Mesh::cuboid(DVec3::ZERO, DVec3::new(10.0, 20.0, 30.0));
+        m.indices.truncate(m.indices.len() - 3);
+        let b = mesh_to_brep(&m).unwrap();
+        assert!(b.closed);
+        tri_kernel::exactify(&b).unwrap();
     }
 }

@@ -89,7 +89,123 @@ fn chain_segments(segs: &[(u32, u32)]) -> Vec<Vec<u32>> {
     out
 }
 
-/// Fill every naked loop with a triangle fan from its centroid.
+/// Triangles that fill a hole bounded by `loop_idx` (vertex indices into `verts`, in the order the
+/// boundary edges run, the mesh on their left): the fill goes the other way round. Ear clipping
+/// in the loop's mean plane, so a concave outline is filled without overlapping triangles; `None`
+/// when no ear can be found (a self-crossing outline).
+fn ear_fill(verts: &[DVec3], loop_idx: &[u32]) -> Option<Vec<[u32; 3]>> {
+    // the fill runs against the boundary
+    let ring: Vec<u32> = loop_idx.iter().rev().copied().collect();
+    let n = ring.len();
+    let mut normal = DVec3::ZERO;
+    for i in 0..n {
+        let (p, q) = (verts[ring[i] as usize], verts[ring[(i + 1) % n] as usize]);
+        normal += p.cross(q);
+    }
+    let normal = normal.try_normalize()?;
+    let mut remaining: Vec<u32> = ring;
+    let mut out = Vec::new();
+    let area = |a: DVec3, b: DVec3, c: DVec3| (b - a).cross(c - a).dot(normal);
+    while remaining.len() > 3 {
+        let m = remaining.len();
+        let mut found = None;
+        for i in 0..m {
+            let (ia, ib, ic) = (remaining[(i + m - 1) % m], remaining[i], remaining[(i + 1) % m]);
+            let (a, b, c) = (verts[ia as usize], verts[ib as usize], verts[ic as usize]);
+            if area(a, b, c) <= 1e-14 * (b - a).length().max(1e-12) * (c - a).length().max(1e-12) {
+                continue;
+            }
+            let blocked = remaining.iter().any(|&j| {
+                if j == ia || j == ib || j == ic {
+                    return false;
+                }
+                let p = verts[j as usize];
+                area(a, b, p) >= 0.0 && area(b, c, p) >= 0.0 && area(c, a, p) >= 0.0
+            });
+            if !blocked {
+                found = Some(i);
+                break;
+            }
+        }
+        let i = found?;
+        let (ia, ib, ic) = (remaining[(i + m - 1) % m], remaining[i], remaining[(i + 1) % m]);
+        out.push([ia, ib, ic]);
+        remaining.remove(i);
+    }
+    out.push([remaining[0], remaining[1], remaining[2]]);
+    Some(out)
+}
+
+/// The naked edges chained into hole outlines. Where two holes meet at a vertex the next edge is
+/// found by turning round the vertex through the triangles, not by taking any edge that leaves it,
+/// so each outline follows its own hole.
+fn hole_loops(w: &Mesh, naked: &[(u32, u32)]) -> Vec<Vec<u32>> {
+    let mut tri_of: HashMap<(u32, u32), usize> = HashMap::new();
+    for (ti, t) in w.indices.chunks(3).enumerate() {
+        for k in 0..3 {
+            tri_of.insert((t[k], t[(k + 1) % 3]), ti);
+        }
+    }
+    // the naked edge that follows (a, b): turn about b through the triangle fan until an edge leaving b has no twin
+    let next_of = |a: u32, b: u32| -> Option<u32> {
+        let mut t = *tri_of.get(&(a, b))?;
+        for _ in 0..w.triangle_count() + 1 {
+            let tri = &w.indices[t * 3..t * 3 + 3];
+            let k = tri.iter().position(|v| *v == b)?;
+            let c = tri[(k + 1) % 3];
+            match tri_of.get(&(c, b)) {
+                None => return Some(c),
+                Some(&nt) => t = nt,
+            }
+        }
+        None
+    };
+    let mut next: HashMap<(u32, u32), u32> = HashMap::new();
+    for &(a, b) in naked {
+        match next_of(a, b) {
+            Some(c) => {
+                next.insert((a, b), c);
+            }
+            None => return chain_segments(naked),
+        }
+    }
+    let mut used: HashSet<(u32, u32)> = HashSet::new();
+    let mut out = Vec::new();
+    for &(a, b) in naked {
+        if used.contains(&(a, b)) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let (mut x, mut y) = (a, b);
+        while used.insert((x, y)) {
+            chain.push(x);
+            let Some(&z) = next.get(&(x, y)) else { break };
+            (x, y) = (y, z);
+        }
+        out.push(chain);
+    }
+    out
+}
+
+/// A loop that passes through a vertex more than once, split into loops that do not.
+fn split_at_repeats(chain: Vec<u32>) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut path: Vec<u32> = Vec::new();
+    for v in chain {
+        if let Some(at) = path.iter().position(|p| *p == v) {
+            let inner: Vec<u32> = path.drain(at..).collect();
+            out.push(inner);
+        }
+        path.push(v);
+    }
+    if !path.is_empty() {
+        out.push(path);
+    }
+    out
+}
+
+/// Fill every naked loop: by ear clipping, or by a triangle fan from its centroid when the
+/// outline cannot be clipped.
 pub fn fill_holes(m: &Mesh) -> (Mesh, usize) {
     let mut w = welded(m);
     let edges = edge_map(&w);
@@ -102,10 +218,19 @@ pub fn fill_holes(m: &Mesh) -> (Mesh, usize) {
             }
         }
     }
-    let loops = chain_segments(&naked);
+    // holes that touch at a vertex come out of the chaining as one loop through it twice: each
+    // is filled on its own, or the fill would pinch the surface at that vertex
+    let loops: Vec<Vec<u32>> = hole_loops(&w, &naked).into_iter().flat_map(split_at_repeats).collect();
     let mut filled = 0;
     for l in loops {
         if l.len() < 3 {
+            continue;
+        }
+        if let Some(tris) = ear_fill(&w.vertices, &l) {
+            for t in tris {
+                w.indices.extend_from_slice(&t);
+            }
+            filled += 1;
             continue;
         }
         let c = l.iter().fold(DVec3::ZERO, |a, i| a + w.vertices[*i as usize]) / l.len() as f64;

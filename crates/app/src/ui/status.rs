@@ -14,6 +14,28 @@ fn pane(ui: &mut egui::Ui, label: &str, on: bool, tooltip: &str) -> egui::Respon
     r.on_hover_text(tooltip)
 }
 
+/// The bar of a running job: filled as far as the job says, or a block sliding to and fro
+/// when it does not know how long it will take.
+fn job_bar(ui: &mut egui::Ui, fraction: Option<f32>) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(140.0, 12.0), egui::Sense::hover());
+    let v = ui.visuals();
+    let (track, fill) = (v.extreme_bg_color, v.selection.bg_fill);
+    let r = 3.0;
+    ui.painter().rect_filled(rect, r, track);
+    let bar = match fraction {
+        Some(f) => egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * f.clamp(0.02, 1.0), rect.height())),
+        None => {
+            // to and fro, easing at both ends
+            let t = ui.input(|i| i.time) as f32;
+            let x = 0.5 - 0.5 * (t * 2.2).cos();
+            let w = rect.width() * 0.3;
+            egui::Rect::from_min_size(egui::pos2(rect.left() + (rect.width() - w) * x, rect.top()), egui::vec2(w, rect.height()))
+        }
+    };
+    ui.painter().rect_filled(bar, r, fill);
+    ui.painter().rect_stroke(rect, r, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+}
+
 pub fn status_bar(app: &mut App, root: &mut egui::Ui) {
     let ctx = &root.ctx().clone();
     let gap = app.theme.ui.region_gap;
@@ -22,6 +44,7 @@ pub fn status_bar(app: &mut App, root: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(job) = app.job_status() {
                 ui.add(egui::Spinner::new().size(14.0));
+                job_bar(ui, job.fraction);
                 ui.label(RichText::new(job.text()).strong());
                 if !job.cancelling && ui.small_button("Cancel").on_hover_text("Stop it (Esc)").clicked() {
                     app.cancel();
