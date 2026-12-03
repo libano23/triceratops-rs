@@ -28,7 +28,7 @@ egui = { version = "0.37", features = ["default_fonts"] }  # fonts are no longer
 egui-wgpu = { version = "0.37", features = ["winit"] }
 egui-winit = "0.37"
 bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.4"
+pollster = "1.0"
 rfd = "0.15"
 cadcraft-fonts = { git = "https://github.com/storytold/cadcraft", rev = "59631c8d4f9ffe6c08c5c2065ea17504e53bf821", package = "cadcraft-fonts" }
 cadcraft-geom = { git = "https://github.com/storytold/cadcraft", rev = "59631c8d4f9ffe6c08c5c2065ea17504e53bf821", package = "cadcraft-geom" }
